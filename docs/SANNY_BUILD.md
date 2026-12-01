@@ -73,7 +73,7 @@ PCテストはルートで `npm test`、作業コピーのfirmware内で `npm ru
 python sanny-tools\flash_backup.py restore --port COM7 --expected-mac <MAC> --directory <backup> --confirm-restore RESTORE-THIS-SANNY
 ```
 
-バックアップ2本・メタデータ・本体識別を照合し、全Flashを書き戻して照合します。その後USB抜き差しまたはRESETで起動し、元アプリとセーブを確認します。書き戻しを伴う復元試験はまだ行っていません。
+バックアップ2本・メタデータ・本体識別を照合し、全Flashを書き戻して照合します。その後USB抜き差しまたはRESETで起動し、元アプリとセーブを確認します。書き戻しを伴う復元試験は2026-12-01に実施済み（書き戻し・照合・元アプリ起動を確認し、最新ビルドを再導入済み）。
 
 ## 円形の吹き出し
 
