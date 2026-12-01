@@ -1,0 +1,138 @@
+{
+  "build": {
+    "SUBPLATFORM": "sanny",
+    "ESP32_SUBCLASS": "esp32s3",
+    "SDKCONFIGPATH": "./sdkconfig",
+    "PARTITIONS_FILE_FOR_TARGET": "./sdkconfig/partitions.csv"
+  },
+  "include": [
+    "$(MODULES)/drivers/gc9a01",
+    "$(MODULES)/drivers/peripherals/backlight",
+    "$(IO)/digital",
+    "$(IO)/i2c",
+    "$(IO)/pwm"
+  ],
+  "modules": {
+    "setup/target": "./setup-target",
+    "sanny/cst816": "./cst816",
+    "sanny/qmi8658": "./qmi8658"
+  },
+  "preload": [
+    "setup/target"
+  ],
+  "creation": {
+    "static": 0,
+    "chunk": {
+      "initial": 262144,
+      "incremental": 0
+    },
+    "heap": {
+      "initial": 4608,
+      "incremental": 1280
+    },
+    "stack": 2048,
+    "nativeStack": 15360,
+    "keys": {
+      "initial": 32,
+      "incremental": 32
+    }
+  },
+  "config": {
+    "screen": "gc9a01",
+    "rotation": 0,
+    "faceLeft": 50,
+    "faceTop": 60,
+    "uiScreenWidth": 240,
+    "uiScreenHeight": 240,
+    "uiSafeInset": 24,
+    "touchCount": 1,
+    "touchIntervalMs": 20,
+    "touchReleaseDebounceMs": 0,
+    "backlight": 2,
+    "brightness": 50,
+    "driver": {
+      "type": "none",
+      "typeLocked": true
+    },
+    "ui": {
+      "type": "simple",
+      "language": "ja"
+    },
+    "led": {},
+    "enablePowerButton": false,
+    "startupSound": "",
+    "sannyAudioDisabled": true,
+    "faceWidth": 140,
+    "emoticonLayout": {
+      "heart": {
+        "left": 48,
+        "top": 44,
+        "width": 40,
+        "height": 40
+      },
+      "angry": {
+        "left": 48,
+        "top": 44,
+        "width": 40,
+        "height": 40
+      },
+      "sweat": {
+        "left": 32,
+        "top": 68,
+        "width": 72,
+        "height": 100
+      },
+      "tear": {
+        "left": 50,
+        "top": 102,
+        "width": 140,
+        "height": 60
+      },
+      "sleepy": {
+        "left": 44,
+        "top": 44,
+        "width": 48,
+        "height": 64
+      }
+    },
+    "sannyAudioProbe": true,
+    "speechBalloonLayout": {
+      "left": 48,
+      "right": 48,
+      "bottom": 40,
+      "minHeight": 44,
+      "maxHeight": 160,
+      "font": "SannyJP-16"
+    },
+    "multiRowBalloonLayout": {
+      "left": 48,
+      "right": 48,
+      "bottom": 40,
+      "height": 64,
+      "font": "SannyJP-16"
+    },
+    "sannyAudioProbeOnBoot": false,
+    "sannyBalloonPreviewOnBoot": true,
+    "uiFontJa": "SannyJP-16"
+  },
+  "defines": {
+    "i2c": {
+      "sda_pin": 6,
+      "scl_pin": 7
+    },
+    "spi": {
+      "miso_pin": -1,
+      "mosi_pin": 11,
+      "sck_pin": 10
+    },
+    "ili9341": {
+      "width": 240,
+      "height": 240,
+      "hz": 40000000,
+      "cs_pin": 9,
+      "dc_pin": 8,
+      "rst_pin": 14,
+      "spi_port": "SPI2_HOST"
+    }
+  }
+}

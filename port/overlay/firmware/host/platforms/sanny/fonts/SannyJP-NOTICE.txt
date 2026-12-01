@@ -1,0 +1,10 @@
+SannyJP is a renamed subset of Noto Sans JP Sans2.004 (weight 400).
+Font software license: SIL Open Font License 1.1; see SannyJP-OFL.txt.
+
+Copyright and attribution retained from the source font name table:
+© 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+Adobe
+Source is a trademark of Adobe in the United States and/or other countries.
+Ryoko NISHIZUKA 西塚涼子 (kana, bopomofo & ideographs); Paul D. Hunt (Latin, Greek & Cyrillic); Sandoll Communications 산돌커뮤니케이션, Soo-young JANG 장수영 & Joo-yeon KANG 강주연 (hangul elements, letters & syllables)
+
+Source URL, hashes, subset scope and generating tool version are in SOURCE.json.

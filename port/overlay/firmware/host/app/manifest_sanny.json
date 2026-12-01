@@ -1,0 +1,58 @@
+{
+  "include": [
+    "./manifest.json"
+  ],
+  "typescript": {
+    "tsconfig": {
+      "compilerOptions": {
+        "preserveSymlinks": true
+      }
+    }
+  },
+  "modules": {
+    "sanny/on-context-created": "../platforms/sanny/on-context-created",
+    "lockdown/device": "../platforms/sanny/lockdown-device",
+    "sdk-lockdown/device": "../platforms/sanny/sdk-lockdowndevice",
+    "sanny/lockdown-network": "../platforms/sanny/lockdown-network",
+    "pins/audioout": "../platforms/sanny/disabled-audio",
+    "embedded:io/audio/in": "../platforms/sanny/disabled-audio-in",
+    "~": [
+      "$(MODDABLE)/modules/embedded/system/lockdowndevice",
+      "$(MODULES)/pins/i2s/audioout",
+      "$(MODDABLE)/modules/embedded/io/audio/in/esp32/audioin",
+      "$(MODDABLE)/modules/embedded/io/audio/in/win/audioin"
+    ],
+    "sanny/audio-probe": "../platforms/sanny/audio-probe-disabled",
+    "sanny/mic-meter": "../platforms/sanny/mic-meter",
+    "sanny/mic-meter-view": "../platforms/sanny/mic-meter-view"
+  },
+  "platforms": {
+    "esp32/sanny": {
+      "modules": {
+        "~": [
+          "../platforms/sanny/lockdown-device",
+          "../platforms/sanny/audio-probe-disabled"
+        ],
+        "lockdown/device": "../platforms/sanny/lockdown-hardware",
+        "sanny/audio-probe": "../platforms/sanny/audio-probe"
+      },
+      "dependency": [
+        {
+          "idf": "esp_driver_i2s"
+        }
+      ]
+    }
+  },
+  "resources": {
+    "*-mask": [
+      {
+        "source": "../platforms/sanny/fonts/SannyJP-Regular",
+        "name": "SannyJP",
+        "size": 16,
+        "characterFiles": "../platforms/sanny/fonts/SannyJP-chars.txt",
+        "characters": " ",
+        "blocks": []
+      }
+    ]
+  }
+}

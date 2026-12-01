@@ -1,0 +1,15 @@
+{
+  "source": "https://github.com/notofonts/noto-cjk/blob/Sans2.004/Sans/Variable/TTF/Subset/NotoSansJP-VF.ttf",
+  "source_sha256": "f4b373b226668ee33a6e54b02823dcd2d1209f17159f777421ae8c2275160369",
+  "output_sha256": "512f6bb7b0e57510d33c4b291da5bf3f93ead09b3ae6f501bcf681497625bde3",
+  "fonttools": "4.69.1",
+  "axis": {
+    "wght": 400
+  },
+  "characters": 7168,
+  "excluded_legacy_symbols": [
+    "U+203E",
+    "U+2252"
+  ],
+  "license": "SIL Open Font License 1.1"
+}

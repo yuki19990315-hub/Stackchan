@@ -1,0 +1,388 @@
+diff --git a/firmware/host/app/compose.ts b/firmware/host/app/compose.ts
+index e3114b9..9de64a4 100644
+--- a/firmware/host/app/compose.ts
++++ b/firmware/host/app/compose.ts
+@@ -198,7 +198,10 @@ export function createStackchanContext(
+ 
+   const driver = Driver(driverPrefs)
+   const ui = UI(uiPrefs)
+-  const tts = TTS(ttsPrefs)
++  // Sanny port: keep the API while rejecting audio until physical wiring is verified.
++  const tts: TTS = config.sannyAudioDisabled
++    ? { stream(_text, _volume, callback) { callback?.(new Error('Sanny audio is disabled until wiring is verified')) } }
++    : TTS(ttsPrefs)
+ 
+   const touch = config.Touch ? new Touch(config.Touch, createTouchOptions()) : undefined
+   const touchPanelConstructor = (config.TouchPanel ?? globalEnv.device?.sensor?.TouchPanel) as
+@@ -211,9 +214,9 @@ export function createStackchanContext(
+   const imu = globalEnv.device?.sensor?.IMU
+     ? new IMU(globalEnv.device.sensor.IMU as ConstructorParameters<typeof IMU>[0])
+     : undefined
+-  const microphone = Modules.has('audio-in') ? new Microphone() : undefined
++  const microphone = !config.sannyAudioDisabled && Modules.has('audio-in') ? new Microphone() : undefined
+   const camera = new Camera()
+-  const speaker = new Speaker({ volume: ttsPrefs.volume })
++  const speaker = config.sannyAudioDisabled ? undefined : new Speaker({ volume: ttsPrefs.volume })
+   const media = Modules.has('media-player')
+     ? new (Modules.importNow('media-player') as MediaPlayerConstructor)()
+     : undefined
+diff --git a/firmware/host/app/default-behavior/behavior.ts b/firmware/host/app/default-behavior/behavior.ts
+index 37f9ad3..cc66115 100644
+--- a/firmware/host/app/default-behavior/behavior.ts
++++ b/firmware/host/app/default-behavior/behavior.ts
+@@ -1,5 +1,6 @@
+ import type { StackchanAppBehavior } from 'app-behavior'
+-import { onContextCreated } from 'app-default-behavior/on-context-created'
++// Sanny port: retain upstream behavior through a hardware-capability filter.
++import { onContextCreated } from 'sanny/on-context-created'
+ import { onLaunch } from 'app-default-behavior/on-launch'
+ 
+ const behavior: StackchanAppBehavior = {
+diff --git a/firmware/host/modules/ui/components/drawer/drawer.ts b/firmware/host/modules/ui/components/drawer/drawer.ts
+index 5d03922..1fd903d 100644
+--- a/firmware/host/modules/ui/components/drawer/drawer.ts
++++ b/firmware/host/modules/ui/components/drawer/drawer.ts
+@@ -301,8 +301,9 @@ export const Drawer: DrawerTemplateCtor = Container.template((d: DrawerDictionar
+   const skins = getDrawerSkins()
+   return {
+     name: 'drawer',
+-    top: 0,
+-    bottom: 0,
++    // Sanny port: inset the menu from the round glass edge.
++    top: UI.safeInset,
++    bottom: UI.safeInset,
+     width: drawerWidth,
+     clip: true,
+     active: true,
+@@ -329,7 +330,7 @@ export const Drawer: DrawerTemplateCtor = Container.template((d: DrawerDictionar
+       }),
+     ],
+     Behavior: class extends Behavior {
+-      coordinates = { right: drawerHiddenOffset, width: drawerWidth, top: 0, bottom: 0 } as unknown as Coordinates
++      coordinates = { right: drawerHiddenOffset, width: drawerWidth, top: UI.safeInset, bottom: UI.safeInset } as unknown as Coordinates
+       isOpen = false
+       buttonList: PiuContainer | null = null
+       timeline: Timeline | null = null
+@@ -375,7 +376,7 @@ export const Drawer: DrawerTemplateCtor = Container.template((d: DrawerDictionar
+         trace(`[Drawer] setOpen ${open}\n`)
+         if (this.isOpen === open && !this.timeline) return
+         this.isOpen = open
+-        const to = this.isOpen ? 0 : drawerHiddenOffset
++        const to = this.isOpen ? UI.safeInset : drawerHiddenOffset
+         this.startAnimation(container, to)
+       }
+       toggle(container: PiuContainer) {
+diff --git a/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts b/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
+index 2112bdc..dff4ae4 100644
+--- a/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
++++ b/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
+@@ -30,7 +30,8 @@ const batteryIconHeight = 16 * faceStatusScale
+ const batteryIconTop = (barHeight - batteryIconHeight) / 2
+ const batteryStatusIconLeft = batteryIconLeft + batteryIconWidth + 4
+ const clockWidth = 64 * faceStatusScale
+-const clockLeft = (UI.screenWidth - clockWidth) / 2
++// Sanny port: keep controls within the circular panel's accessible center.
++const clockLeft = (UI.screenWidth - UI.safeInset * 2 - clockWidth) / 2
+ const minimumValidTimeMs = 1672722071_000
+ const clockRefreshIntervalMs = 1000
+ const batteryRefreshIntervalMs = 60_000
+@@ -446,9 +447,9 @@ export const ChatStatusBar = Container.template((options: ChatStatusBarOptions =
+   return {
+     name: 'ChatStatusBar',
+     anchor: 'APP_BAR',
+-    left: 0,
+-    right: 0,
+-    top: 0,
++    left: UI.safeInset,
++    right: UI.safeInset,
++    top: UI.safeInset,
+     height: barHeight,
+     skin: skins.bar,
+     contents: [
+diff --git a/firmware/package.json b/firmware/package.json
+index 863270e..dc054e4 100644
+--- a/firmware/package.json
++++ b/firmware/package.json
+@@ -113,7 +113,10 @@
+     "test:avatar-dsl:groups:build": "node scripts/run-mcconfig.mjs -dn -i -m -p lin/m5stack -t build mods/examples/avatar-dsl/tests/manifest.groups.json",
+     "setup:webrtc": "node scripts/setup-webrtc.mjs",
+     "test:media-before-transport:build:cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32/m5stack_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\"",
+-    "test:media-before-transport:build:m5stackchan_cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32:./host/platforms/m5stackchan_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\""
++    "test:media-before-transport:build:m5stackchan_cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32:./host/platforms/m5stackchan_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\"",
++    "build:sanny": "node scripts/firmware.mjs build sanny",
++    "build:sanny:sim": "node scripts/run-mcconfig.mjs -m -p win -t build host/app/manifest_sanny_sim.json",
++    "test:sanny": "node --experimental-vm-modules --test host/platforms/sanny/*.test.mjs"
+   },
+   "type": "module",
+   "repository": {
+diff --git a/firmware/scripts/firmware.mjs b/firmware/scripts/firmware.mjs
+index 8456b49..deec036 100644
+--- a/firmware/scripts/firmware.mjs
++++ b/firmware/scripts/firmware.mjs
+@@ -284,7 +284,11 @@ function run(bin, binArgs, cwd = process.cwd()) {
+   }
+ 
+   ensureBuildOutputDirectory()
+-  const result = spawnSync(bin, binArgs, { cwd, env: subprocessEnvironment, stdio: 'inherit' })
++  // Windows SDK launchers are .bat files; invoke the underlying tool without a shell.
++  const windowsTool = process.platform === 'win32' && process.env.MODDABLE && ['mcconfig', 'mcrun', 'mcpack'].includes(bin)
++  const executable = windowsTool ? path.join(process.env.MODDABLE, 'build/bin/win/release/tools.exe') : bin
++  const executableArgs = windowsTool ? [bin, ...binArgs] : binArgs
++  const result = spawnSync(executable, executableArgs, { cwd, env: subprocessEnvironment, stdio: 'inherit' })
+   if (result.error) {
+     console.error(`[stack-chan] ${bin}を実行できませんでした: ${result.error.message}`)
+     console.error('[stack-chan] npm run setup と npm run doctor を確認してください。')
+diff --git a/firmware/scripts/lib/devices.mjs b/firmware/scripts/lib/devices.mjs
+index 4b72226..37b8ce1 100644
+--- a/firmware/scripts/lib/devices.mjs
++++ b/firmware/scripts/lib/devices.mjs
+@@ -1,4 +1,10 @@
+ export const devices = {
++  sanny: {
++    platform: './host/platforms/sanny',
++    manifest: './host/app/manifest_sanny.json',
++    label: 'Sanny Waveshare ESP32-S3-Touch-LCD-1.28 (no audio/servo)',
++    esptoolChip: 'esp32s3',
++  },
+   m5stackchan_cores3: {
+     platform: './host/platforms/m5stackchan_cores3',
+     manifest: './host/app/manifest_m5stackchan_cores3.json',
+diff --git a/firmware/scripts/run-mcconfig.mjs b/firmware/scripts/run-mcconfig.mjs
+index 595adbd..f4cbcf5 100644
+--- a/firmware/scripts/run-mcconfig.mjs
++++ b/firmware/scripts/run-mcconfig.mjs
+@@ -62,7 +62,10 @@ if (targetsM5StackChanCoreS3(args)) {
+     process.exit(1)
+   }
+ }
+-const result = spawnSync('mcconfig', [...moddableOutputArguments(), ...args], {
++const windowsTool = process.platform === 'win32' && process.env.MODDABLE
++const executable = windowsTool ? path.join(process.env.MODDABLE, 'build/bin/win/release/tools.exe') : 'mcconfig'
++const toolArgs = windowsTool ? ['mcconfig', ...moddableOutputArguments(), ...args] : [...moddableOutputArguments(), ...args]
++const result = spawnSync(executable, toolArgs, {
+   env: subprocessEnvironment,
+   stdio: 'inherit',
+ })
+diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmware/host/modules/ui/components/face/behaviors/face.ts
+--- a/firmware/host/modules/ui/components/face/behaviors/face.ts
++++ b/firmware/host/modules/ui/components/face/behaviors/face.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: configurable origin and horizontal part placement; rendering and motions unchanged.
++import config from 'mc/config'
+ import type { FaceSkinPalette } from 'face-skin'
+ import {
+   copyFaceState,
+@@ -221,10 +223,16 @@
+   }
+ }
+ 
+-const DEFAULT_FACE_LEFT = 60
+-const DEFAULT_FACE_TOP = 60
+-const DEFAULT_FACE_WIDTH = 200
++const DEFAULT_FACE_LEFT = config.faceLeft ?? 60
++const DEFAULT_FACE_TOP = config.faceTop ?? 60
++const DEFAULT_FACE_WIDTH = config.faceWidth ?? 200
+ const DEFAULT_FACE_HEIGHT = 120
++
++// Fit the physical circular panel by placing unchanged official parts closer together.
++// A missing board setting preserves the upstream coordinates, including custom faces.
++function faceX(x: number, width = DEFAULT_FACE_WIDTH): number {
++  return config.faceWidth === undefined ? x : Math.round(x * width / 200)
++}
+ 
+ function resolveFaceBaseParams(data: FaceBaseParams, it?: FaceBaseParams): FaceBaseParams {
+   return {
+@@ -271,9 +279,9 @@
+     width,
+     height,
+     contents: [
+-      new Eye({ cx: 30, cy: 33, radius: 8, side: 'left' }),
+-      new Eye({ cx: 170, cy: 36, radius: 8, side: 'right' }),
+-      new Mouth({ cx: 100, cy: 88 }),
++      new Eye({ cx: faceX(30), cy: 33, radius: 8, side: 'left' }),
++      new Eye({ cx: faceX(170), cy: 36, radius: 8, side: 'right' }),
++      new Mouth({ cx: faceX(100), cy: 88 }),
+     ],
+   }
+ })
+@@ -303,9 +311,9 @@
+   height: $.height ?? DEFAULT_FACE_HEIGHT,
+   motions: $.motions ?? [createBreathMotion({ duration: 6000 })],
+   contents: [
+-    new RelaxedEye({ cx: 30, cy: 38, side: 'left' }),
+-    new RelaxedEye({ cx: 170, cy: 38, side: 'right' }),
+-    new RelaxedMouth({ cx: 100, cy: 88 }),
++    new RelaxedEye({ cx: faceX(30), cy: 38, side: 'left' }),
++    new RelaxedEye({ cx: faceX(170), cy: 38, side: 'right' }),
++    new RelaxedMouth({ cx: faceX(100), cy: 88 }),
+   ],
+ }))
+ 
+@@ -321,24 +329,24 @@
+     width,
+     height,
+     contents: [
+-      new Eye({ cx: 30, cy: 33, radius: 10, side: 'left', eyelidWidth: 24, eyelidHeight: 24 }),
+-      new Eye({ cx: 170, cy: 36, radius: 10, side: 'right', eyelidWidth: 24, eyelidHeight: 24 }),
++      new Eye({ cx: faceX(30), cy: 33, radius: 10, side: 'left', eyelidWidth: 24, eyelidHeight: 24 }),
++      new Eye({ cx: faceX(170), cy: 36, radius: 10, side: 'right', eyelidWidth: 24, eyelidHeight: 24 }),
+       new DogEyebrow({
+-        cx: 30,
++        cx: faceX(30),
+         cy: 33,
+         side: 'left',
+         canvasWidth: width,
+         canvasHeight: height,
+       }),
+       new DogEyebrow({
+-        cx: 170,
++        cx: faceX(170),
+         cy: 36,
+         side: 'right',
+         canvasWidth: width,
+         canvasHeight: height,
+       }),
+       new DogMouth({
+-        cx: 100,
++        cx: faceX(100),
+         cy: mouthCy,
+         maxWidth: 70,
+         maxHeight: 32,
+@@ -346,7 +354,7 @@
+         canvasHeight: height,
+       }),
+       new DogNose({
+-        cx: 100,
++        cx: faceX(100),
+         cy: mouthCy,
+         canvasWidth: width,
+         canvasHeight: height,
+@@ -366,9 +374,9 @@
+     width,
+     height,
+     contents: [
+-      new EyeSprite({ cx: 30, cy: 33, side: 'left' }),
+-      new EyeSprite({ cx: 170, cy: 36, side: 'right' }),
+-      new MouthSprite({ cx: 100, cy: 88 }),
++      new EyeSprite({ cx: faceX(30), cy: 33, side: 'left' }),
++      new EyeSprite({ cx: faceX(170), cy: 36, side: 'right' }),
++      new MouthSprite({ cx: faceX(100), cy: 88 }),
+     ],
+   }
+ })
+diff --git a/firmware/host/modules/ui/components/effects/emoticon.ts b/firmware/host/modules/ui/components/effects/emoticon.ts
+--- a/firmware/host/modules/ui/components/effects/emoticon.ts
++++ b/firmware/host/modules/ui/components/effects/emoticon.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: optional board-specific effect placement.
++import config from 'mc/config'
+ import { SPRITE_PULSE_FRAME_COUNT, spritePulseVariantForFraction } from 'effects/emoticon-pulse'
+ import {
+   DEFAULT_FACE_PRIMARY_COLOR,
+@@ -526,7 +528,7 @@
+ }))
+ 
+ export const Emoticon = Container.template((opts: EmoticonParams) => {
+-  const data = opts ?? { key: 'heart' }
++  const data = { ...config.emoticonLayout?.[opts?.key ?? 'heart'], ...(opts ?? { key: 'heart' }) }
+   const key = data.key
+   const name = data.name ?? `Emoticon:${key}`
+   let content: PiuContent
+diff --git a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
+--- a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
++++ b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: board-specific safe balloon layout.
++import config from 'mc/config'
+ import { createFaceState, type FaceState, toPiuColorNumber, toPiuColorString } from 'face-state'
+ import {
+   type BehaviorConstructor,
+@@ -57,6 +59,7 @@
+ }
+ 
+ export const MultiRowBalloon = Container.template((opts: MultiRowBalloonOptions = {}) => {
++  opts = { ...config.multiRowBalloonLayout, ...opts }
+   const o = { ...defaultOptions, ...opts }
+   let background: PiuPort | null = null
+   let bodyText: BodyText | null = null
+diff --git a/firmware/host/modules/ui/components/foundation/theme.ts b/firmware/host/modules/ui/components/foundation/theme.ts
+--- a/firmware/host/modules/ui/components/foundation/theme.ts
++++ b/firmware/host/modules/ui/components/foundation/theme.ts
+@@ -1,10 +1,13 @@
+ import { getLocalizationLanguage } from 'localization'
++// Sanny port: let the board select its physical viewport dimensions.
++import config from 'mc/config'
+ import type { Skin as PiuSkin, Style as PiuStyle } from 'piu/MC'
+ import { Skin, Style } from 'piu/MC'
+ 
+ export const UI = Object.freeze({
+-  screenWidth: 320,
+-  screenHeight: 240,
++  screenWidth: config.uiScreenWidth ?? 320,
++  screenHeight: config.uiScreenHeight ?? 240,
++  safeInset: config.uiSafeInset ?? 0,
+   headerHeight: 40,
+   touchTarget: 44,
+   radius: 6,
+@@ -48,7 +51,9 @@
+ let cachedFont = ''
+ 
+ export function uiFont(): string {
+-  return getLocalizationLanguage() === 'zh-CN' ? 'StackchanCJK-12' : 'k8x12-12'
++  const language = getLocalizationLanguage()
++  if (language === 'ja' && config.uiFontJa) return config.uiFontJa
++  return language === 'zh-CN' ? 'StackchanCJK-12' : 'k8x12-12'
+ }
+ 
+ export function uiStyles(): FoundationStyles {
+diff --git a/firmware/host/modules/ui/components/bubble/speech-balloon.ts b/firmware/host/modules/ui/components/bubble/speech-balloon.ts
+--- a/firmware/host/modules/ui/components/bubble/speech-balloon.ts
++++ b/firmware/host/modules/ui/components/bubble/speech-balloon.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: board-specific safe balloon layout.
++import config from 'mc/config'
+ import { createFaceState, type FaceState, toPiuColorNumber, toPiuColorString } from 'face-state'
+ import {
+   type BehaviorConstructor,
+@@ -44,6 +46,7 @@
+   height?: number
+   rows?: number
+   minHeight?: number
++  maxHeight?: number
+   padding?: number
+   paddingX?: number
+   paddingY?: number
+@@ -140,16 +143,22 @@
+ }
+ 
+ export const SpeechBalloon = Container.template((opts: BalloonOptions = {}) => {
++  opts = { ...config.speechBalloonLayout, ...opts }
+   const o = { ...defaultOptions, ...opts }
+   const paddingX = resolveDimension(opts.paddingX ?? opts.padding, defaultOptions.paddingX)
+   const paddingY = resolveDimension(opts.paddingY ?? opts.padding, defaultOptions.paddingY)
+   const minHeight = resolveDimension(opts.minHeight, defaultOptions.minHeight)
+-  const rowCount = opts.rows === undefined ? 0 : Math.max(1, Math.min(8, Math.floor(opts.rows)))
++  let rowCount = opts.rows === undefined ? 0 : Math.max(1, Math.min(8, Math.floor(opts.rows)))
+   const tail = resolveTail(opts)
+ 
+   const style = getTextStyle(o.font, '#000')
+   const lineHeight = Math.max(1, style.measure('Mg').height ?? 0)
+-  const fixedHeight = opts.height ?? (rowCount ? Math.max(minHeight, paddingY * 2 + lineHeight * rowCount) : undefined)
++  // Use complete text rows when capping automatic growth on a small panel.
++  const maxHeight = opts.maxHeight === undefined ? Infinity : Math.max(minHeight,
++    paddingY * 2 + lineHeight * Math.max(1, Math.floor((opts.maxHeight - paddingY * 2) / lineHeight)))
++  if (rowCount && opts.maxHeight !== undefined) rowCount = Math.min(rowCount, Math.max(1, Math.floor((maxHeight - paddingY * 2) / lineHeight)))
++  const requestedHeight = opts.height ?? (rowCount ? Math.max(minHeight, paddingY * 2 + lineHeight * rowCount) : undefined)
++  const fixedHeight = requestedHeight === undefined ? undefined : Math.min(maxHeight, requestedHeight)
+   let background: WithSkin | null = null
+   let bodyText: PiuText | null = null
+   let rowLabels: PiuLabel[] = []
+@@ -200,7 +209,7 @@
+     if (fixedHeight !== undefined) return fixedHeight
+     const availableWidth = resolveWidth(self) - paddingX * 2
+     const lines = countWrappedLines(text ?? '', availableWidth)
+-    return Math.max(minHeight, paddingY * 2 + lineHeight * lines)
++    return Math.min(maxHeight, Math.max(minHeight, paddingY * 2 + lineHeight * lines))
+   }
+ 
+   const applyHeight = (self: ResizableContainer, height: number) => {

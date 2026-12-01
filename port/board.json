@@ -34,7 +34,8 @@
     "micData": 17,
     "speakerData": 18,
     "enabled": false,
-    "status": "rev3-schematic-confirmed-physical-connector-unverified"
+    "status": "schematic-verified-wiring-user-reported-connected-2026-11-29",
+    "diagnosticEnabled": true
   },
   "servo": {
     "enabled": false,

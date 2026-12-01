@@ -4,8 +4,10 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "build": "node scripts/build-display.mjs",
+    "build": "node scripts/build-overlay.mjs host",
     "build:face": "node scripts/build-display.mjs --face",
-    "build:host": "node scripts/build-display.mjs --host"
+    "build:host": "node scripts/build-overlay.mjs host",
+    "build:sim": "node scripts/build-overlay.mjs sim",
+    "prepare:host": "node scripts/build-overlay.mjs prepare"
   }
 }
