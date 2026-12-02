@@ -61,7 +61,7 @@
     "led": {},
     "enablePowerButton": false,
     "startupSound": "",
-    "sannyAudioDisabled": true,
+    "sannyAudioDisabled": false,
     "faceWidth": 140,
     "emoticonLayout": {
       "heart": {
@@ -133,6 +133,22 @@
       "dc_pin": 8,
       "rst_pin": 14,
       "spi_port": "SPI2_HOST"
+    },
+    "audioOut": {
+      "i2s_num": 0,
+      "i2s": {
+        "bck_pin": 15,
+        "lr_pin": 16,
+        "dataout_pin": 18
+      }
+    },
+    "audioIn": {
+      "i2s_num": 0,
+      "i2s": {
+        "bck_pin": 15,
+        "lr_pin": 16,
+        "datain": 17
+      }
     }
   }
 }

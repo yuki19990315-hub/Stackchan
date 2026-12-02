@@ -34,7 +34,9 @@
           "../platforms/sanny/audio-probe-disabled"
         ],
         "lockdown/device": "../platforms/sanny/lockdown-hardware",
-        "sanny/audio-probe": "../platforms/sanny/audio-probe"
+        "sanny/audio-probe": "../platforms/sanny/audio-probe",
+        "pins/audioout": "$(MODULES)/pins/i2s/audioout",
+        "embedded:io/audio/in": "$(MODDABLE)/modules/embedded/io/audio/in/esp32/audioin"
       },
       "dependency": [
         {
