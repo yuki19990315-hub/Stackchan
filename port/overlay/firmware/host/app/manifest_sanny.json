@@ -1,7 +1,6 @@
 {
   "include": [
-    "./manifest.json",
-    "$(MODDABLE)/modules/embedded/io/audio/in/manifest.json"
+    "./manifest.json"
   ],
   "typescript": {
     "tsconfig": {
@@ -33,13 +32,14 @@
           "../platforms/sanny/audio-probe-disabled"
         ],
         "lockdown/device": "../platforms/sanny/lockdown-hardware",
-        "sanny/audio-probe": "../platforms/sanny/audio-probe",
-        "pins/audioout": "$(MODULES)/pins/i2s/audioout",
-        "embedded:io/audio/in": "$(MODDABLE)/modules/embedded/io/audio/in/esp32/audioin"
+        "sanny/audio-probe": "../platforms/sanny/audio-probe"
       },
       "dependency": [
         {
           "idf": "esp_driver_i2s"
+        },
+        {
+          "idf": "esp_adc"
         }
       ]
     }
