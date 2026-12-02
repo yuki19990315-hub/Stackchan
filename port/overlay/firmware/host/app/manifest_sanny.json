@@ -1,6 +1,7 @@
 {
   "include": [
-    "./manifest.json"
+    "./manifest.json",
+    "$(MODDABLE)/modules/embedded/io/audio/in/manifest.json"
   ],
   "typescript": {
     "tsconfig": {
