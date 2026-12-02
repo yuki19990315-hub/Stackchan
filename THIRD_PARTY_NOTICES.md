@@ -16,6 +16,8 @@ SDK 10.1.0（`2d54ac4308501a03f45d4fcfe33beee45ee44ac4`）を使用します。R
 
 `firmware/host/platforms/sanny/audioin.js`と`audioin.c`はSDKの`modules/embedded/io/audio/in/esp32/`にある同名ファイルの無変更コピーです（Copyright 2024-2026 Moddable Tech, Inc.、LGPL 3.0以降）。サブプラットフォーム構成ではSDK側マニフェストのモジュール登録が届かないため、プラットフォーム内に同梱して`embedded:io/audio/in`として登録しています。
 
+`firmware/host/platforms/sanny/pins-audioout/`の`audioout.js`、`audioout.c`、`sbc_decoder.c`、`sbc_decoder.h`、`dvi_adpcm_decode.c`はSDKの`modules/pins/i2s/`にある同名ファイルの無変更コピーです（Moddable Tech, Inc.、LGPL 3.0以降）。同じ理由でプラットフォーム内に同梱し、`pins/audioout`として登録しています。
+
 GC9A01液晶ドライバーとバックライトの実装はSDKから参照します。ファームウェアを再配布する場合は、使用したSDKの対応するソースと再ビルド手順も保持してください。固定したSDKソースのURL:
 https://github.com/Moddable-OpenSource/moddable/tree/2d54ac4308501a03f45d4fcfe33beee45ee44ac4
 

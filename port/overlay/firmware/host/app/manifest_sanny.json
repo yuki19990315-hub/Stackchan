@@ -1,6 +1,7 @@
 {
   "include": [
-    "./manifest.json"
+    "./manifest.json",
+    "../platforms/sanny/pins-audioout/manifest.json"
   ],
   "typescript": {
     "tsconfig": {
@@ -14,7 +15,6 @@
     "lockdown/device": "../platforms/sanny/lockdown-device",
     "sdk-lockdown/device": "../platforms/sanny/sdk-lockdowndevice",
     "sanny/lockdown-network": "../platforms/sanny/lockdown-network",
-    "pins/audioout": "$(MODULES)/pins/i2s/audioout",
     "embedded:io/audio/in": "../platforms/sanny/audioin",
     "~": [
       "$(MODDABLE)/modules/embedded/system/lockdowndevice",

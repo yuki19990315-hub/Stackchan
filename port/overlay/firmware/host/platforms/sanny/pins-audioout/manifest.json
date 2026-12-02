@@ -1,0 +1,1 @@
+{"modules":{"*":["./sbc_decoder","./dvi_adpcm_decode"],"pins/audioout":"./audioout"},"platforms":{"esp32":{"dependency":[{"idf":"esp_driver_dac"},{"idf":"esp_driver_i2s"}]}}}
