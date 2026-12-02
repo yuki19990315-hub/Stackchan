@@ -14,8 +14,6 @@
     "lockdown/device": "../platforms/sanny/lockdown-device",
     "sdk-lockdown/device": "../platforms/sanny/sdk-lockdowndevice",
     "sanny/lockdown-network": "../platforms/sanny/lockdown-network",
-    "pins/audioout": "../platforms/sanny/disabled-audio",
-    "embedded:io/audio/in": "../platforms/sanny/disabled-audio-in",
     "~": [
       "$(MODDABLE)/modules/embedded/system/lockdowndevice",
       "$(MODULES)/pins/i2s/audioout",
