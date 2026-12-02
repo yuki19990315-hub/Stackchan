@@ -14,6 +14,8 @@ SDK 10.1.0（`2d54ac4308501a03f45d4fcfe33beee45ee44ac4`）を使用します。R
 
 `firmware/host/platforms/sanny/sdk-lockdowndevice.js`はSDKの`modules/embedded/system/lockdowndevice.js`の無変更コピーです。Copyright 2026 Moddable Tech, Inc.、LGPL 3.0以降のヘッダーを保持しています。SDKの`licenses/lgpl-3.0.txt`と`licenses/NOTICE`を`licenses/`へ同梱します。
 
+`firmware/host/platforms/sanny/audioin.js`と`audioin.c`はSDKの`modules/embedded/io/audio/in/esp32/`にある同名ファイルの無変更コピーです（Copyright 2024-2026 Moddable Tech, Inc.、LGPL 3.0以降）。サブプラットフォーム構成ではSDK側マニフェストのモジュール登録が届かないため、プラットフォーム内に同梱して`embedded:io/audio/in`として登録しています。
+
 GC9A01液晶ドライバーとバックライトの実装はSDKから参照します。ファームウェアを再配布する場合は、使用したSDKの対応するソースと再ビルド手順も保持してください。固定したSDKソースのURL:
 https://github.com/Moddable-OpenSource/moddable/tree/2d54ac4308501a03f45d4fcfe33beee45ee44ac4
 

@@ -15,8 +15,7 @@
   "modules": {
     "setup/target": "./setup-target",
     "sanny/cst816": "./cst816",
-    "sanny/qmi8658": "./qmi8658",
-    "embedded:io/audio/in": "$(MODDABLE)/modules/embedded/io/audio/in/esp32/audioin"
+    "sanny/qmi8658": "./qmi8658"
   },
   "preload": [
     "setup/target"
