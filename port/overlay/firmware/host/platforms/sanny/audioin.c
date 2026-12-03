@@ -350,7 +350,7 @@ void xs_audioin_read(xsMachine *the)
 		sprintf(dbgBuf, "SANNYDBG raw %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx",
 			(unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3],
 			(unsigned long)w[4], (unsigned long)w[5], (unsigned long)w[6], (unsigned long)w[7]);
-		modLog(dbgBuf);
+		modLog_transmit(dbgBuf);
 		input->dbgDumped = 1;
 	}
 	xSemaphoreGive(input->mutex);
@@ -730,7 +730,7 @@ void audioInLoop(void *pvParameter)
 					char dbgBuf[96];
 					input->dbgNextLog += 32768;
 					sprintf(dbgBuf, "SANNYDBG in %lu bytes at %lu ms", (unsigned long)input->dbgBytes, (unsigned long)((uint32_t)(esp_timer_get_time() / 1000) - input->dbgStartMs));
-					modLog(dbgBuf);
+					modLog_transmit(dbgBuf);
 				}
 			}
 		}
