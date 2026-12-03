@@ -153,6 +153,7 @@
 #ifdef MODDEF_AUDIOOUT_I2S_PDM
 	#include "driver/i2s_pdm.h"
 	#include "driver/i2s_std.h"
+	#include "esp_pm.h"	// SANNY: power-management lock while playing
 #else
 	#error
 #endif
@@ -288,6 +289,8 @@ typedef struct {
 #endif
 	uint32_t				fadeInRemaining;	// SANNY: sample values left in the start-of-playback fade-in
 	uint32_t				fadeInTotal;
+	void			*pmLock;	// SANNY: esp_pm_lock_handle_t, created lazily
+	uint8_t		pmLocked;	// SANNY
 
 #ifdef MODDEF_AUDIOOUT_AMPLIFIER_POWER
 	modGPIOConfigurationRecord	amplifierPower;
@@ -1615,6 +1618,10 @@ void audioOutLoop(void *pvParameter)
 				c_memset(out->buffer, 0, sizeof(out->buffer));
 				i2s_channel_write(out->tx_handle, (const char *)out->buffer, sizeof(out->buffer), &bytes_written, portMAX_DELAY);
 				i2s_channel_disable(out->tx_handle);
+				if (out->pmLocked) {	// SANNY
+					esp_pm_lock_release((esp_pm_lock_handle_t)out->pmLock);
+					out->pmLocked = 0;
+				}
 #endif
 				stopped = true;
 			}
@@ -1641,6 +1648,16 @@ void audioOutLoop(void *pvParameter)
 			i2s_channel_enable(out->tx_handle);
 #endif
 
+			// SANNY: hold the CPU at full frequency while playing. On a weak
+			// battery rail, frequency-scaling / sleep current transients
+			// modulate the supply and couple into the amplifier as noise.
+			// Best-effort: proceeds unlocked if PM is disabled in the config.
+			if (!out->pmLock)
+				esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "sannyAudioOut", (esp_pm_lock_handle_t *)&out->pmLock);
+			if (out->pmLock && !out->pmLocked) {
+				esp_pm_lock_acquire((esp_pm_lock_handle_t)out->pmLock);
+				out->pmLocked = 1;
+			}
 			out->fadeInTotal = out->fadeInRemaining = (out->sampleRate / 50) * (out->bytesPerFrame / sizeof(OUTPUTSAMPLETYPE));	// SANNY: 20 ms fade-in, in sample values
 			stopped = false;
 		}
@@ -1700,6 +1717,14 @@ void audioOutLoop(void *pvParameter)
 		out->tx_handle = NULL;
 	}
 #endif
+
+	if (out->pmLock) {	// SANNY
+		if (out->pmLocked)
+			esp_pm_lock_release((esp_pm_lock_handle_t)out->pmLock);
+		esp_pm_lock_delete((esp_pm_lock_handle_t)out->pmLock);
+		out->pmLock = NULL;
+		out->pmLocked = 0;
+	}
 
 	out->state = kStateTerminated;
 	out->task = NULL;

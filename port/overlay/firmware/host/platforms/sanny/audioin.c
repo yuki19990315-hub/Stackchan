@@ -29,6 +29,7 @@
 #include "driver/i2s_pdm.h"
 #include "esp_adc/adc_continuous.h"
 #include "soc/soc_caps.h"
+#include "esp_pm.h"	// SANNY: power-management lock while recording
 
 #include "builtinCommon.h"
 
@@ -125,6 +126,8 @@ struct AudioInputRecord {
 	SemaphoreHandle_t	mutex;
 	TaskHandle_t		task;
 	uint8_t		state;
+	void			*pmLock;	// SANNY: esp_pm_lock_handle_t, created lazily
+	uint8_t		pmLocked;	// SANNY
 
 	uint8_t		*recPos;
 	uint8_t		*playPos;
@@ -274,6 +277,14 @@ void xs_audioin_destructor(void *it)
 				modDelayMilliseconds(1);
 
 			vSemaphoreDelete(input->mutex);
+		}
+
+		if (input->pmLock) {	// SANNY
+			if (input->pmLocked)
+				esp_pm_lock_release((esp_pm_lock_handle_t)input->pmLock);
+			esp_pm_lock_delete((esp_pm_lock_handle_t)input->pmLock);
+			input->pmLock = NULL;
+			input->pmLocked = 0;
 		}
 
 		if (input->pendingCallback) {
@@ -747,6 +758,17 @@ done:
 void xs_audioin_start(xsMachine *the)
 {
 	AudioInput input = xsmcGetHostDataValidate(xsThis, (void *)&xsAudioInHooks);
+	// SANNY: hold the CPU at full frequency while recording. On a weak
+	// battery rail, frequency-scaling / sleep current transients modulate
+	// the supply and couple into the microphone as noise. The lock is
+	// best-effort: if power management is disabled in the SDK config the
+	// create call fails and recording proceeds without it.
+	if (!input->pmLock)
+		esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "sannyAudioIn", (esp_pm_lock_handle_t *)&input->pmLock);
+	if (input->pmLock && !input->pmLocked) {
+		esp_pm_lock_acquire((esp_pm_lock_handle_t)input->pmLock);
+		input->pmLocked = 1;
+	}
 	input->state = kStateRecording;
 	xTaskNotify(input->task, kStateRecording, eSetValueWithOverwrite);
 }
@@ -754,6 +776,10 @@ void xs_audioin_start(xsMachine *the)
 void xs_audioin_stop(xsMachine *the)
 {
 	AudioInput input = xsmcGetHostDataValidate(xsThis, (void *)&xsAudioInHooks);
+	if (input->pmLocked) {	// SANNY
+		esp_pm_lock_release((esp_pm_lock_handle_t)input->pmLock);
+		input->pmLocked = 0;
+	}
 	input->state = kStateIdle;
 	xTaskNotify(input->task, kStateIdle, eSetValueWithOverwrite);
 }
