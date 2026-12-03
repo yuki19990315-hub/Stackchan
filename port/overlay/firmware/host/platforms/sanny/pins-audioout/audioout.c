@@ -286,6 +286,8 @@ typedef struct {
 #else
 	i2s_chan_handle_t 		tx_handle;
 #endif
+	uint32_t				fadeInRemaining;	// SANNY: sample values left in the start-of-playback fade-in
+	uint32_t				fadeInTotal;
 
 #ifdef MODDEF_AUDIOOUT_AMPLIFIER_POWER
 	modGPIOConfigurationRecord	amplifierPower;
@@ -1608,6 +1610,10 @@ void audioOutLoop(void *pvParameter)
 #elif MODDEF_AUDIOOUT_I2S_DAC
 				dac_continuous_disable(out->dacHandle);
 #else
+				// SANNY: flush one buffer of silence before stopping the clocks,
+				// so playback does not end on an abrupt sample step (pop).
+				c_memset(out->buffer, 0, sizeof(out->buffer));
+				i2s_channel_write(out->tx_handle, (const char *)out->buffer, sizeof(out->buffer), &bytes_written, portMAX_DELAY);
 				i2s_channel_disable(out->tx_handle);
 #endif
 				stopped = true;
@@ -1635,12 +1641,25 @@ void audioOutLoop(void *pvParameter)
 			i2s_channel_enable(out->tx_handle);
 #endif
 
+			out->fadeInTotal = out->fadeInRemaining = (out->sampleRate / 50) * (out->bytesPerFrame / sizeof(OUTPUTSAMPLETYPE));	// SANNY: 20 ms fade-in, in sample values
 			stopped = false;
 		}
 
 		xSemaphoreTake(out->mutex, portMAX_DELAY);
 		audioMix(out, sizeof(out->buffer) / out->bytesPerFrame, (OUTPUTSAMPLETYPE *)out->buffer);
 		xSemaphoreGive(out->mutex);
+		// SANNY: ramp the first samples after (re)starting the I2S channel
+		// to hide the amplifier / clock start pop.
+		if (out->fadeInRemaining) {
+			OUTPUTSAMPLETYPE *s = (OUTPUTSAMPLETYPE *)out->buffer;
+			uint32_t count = sizeof(out->buffer) / sizeof(OUTPUTSAMPLETYPE);
+			uint32_t i;
+			for (i = 0; (i < count) && out->fadeInRemaining; i++) {
+				uint32_t done = out->fadeInTotal - out->fadeInRemaining;
+				s[i] = (OUTPUTSAMPLETYPE)(((int32_t)s[i] * (int32_t)done) / (int32_t)out->fadeInTotal);
+				out->fadeInRemaining--;
+			}
+		}
 
 #if MODDEF_AUDIOOUT_I2S_DAC
 		int count = sizeof(out->buffer) / out->bytesPerFrame;

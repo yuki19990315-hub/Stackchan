@@ -14,9 +14,9 @@ SDK 10.1.0（`2d54ac4308501a03f45d4fcfe33beee45ee44ac4`）を使用します。R
 
 `firmware/host/platforms/sanny/sdk-lockdowndevice.js`はSDKの`modules/embedded/system/lockdowndevice.js`の無変更コピーです。Copyright 2026 Moddable Tech, Inc.、LGPL 3.0以降のヘッダーを保持しています。SDKの`licenses/lgpl-3.0.txt`と`licenses/NOTICE`を`licenses/`へ同梱します。
 
-`firmware/host/platforms/sanny/audioin.js`と`audioin.c`はSDKの`modules/embedded/io/audio/in/esp32/`にある同名ファイルの無変更コピーです（Copyright 2024-2026 Moddable Tech, Inc.、LGPL 3.0以降）。サブプラットフォーム構成ではSDK側マニフェストのモジュール登録が届かないため、プラットフォーム内に同梱して`embedded:io/audio/in`として登録しています。
+`firmware/host/platforms/sanny/audioin.js`はSDKの`modules/embedded/io/audio/in/esp32/`にある同名ファイルの無変更コピー、`audioin.c`は同ファイルのコピーにサンニー向けの変更（`SANNY:`コメント付き：常時ステレオ両スロット受信＋モノラル抽出をWS-high側へ変更）を加えたものです（Copyright 2024-2026 Moddable Tech, Inc.、LGPL 3.0以降）。サブプラットフォーム構成ではSDK側マニフェストのモジュール登録が届かないため、プラットフォーム内に同梱して`embedded:io/audio/in`として登録しています。
 
-`firmware/host/platforms/sanny/pins-audioout/`の`audioout.js`、`audioout.c`、`sbc_decoder.c`、`sbc_decoder.h`、`dvi_adpcm_decode.c`はSDKの`modules/pins/i2s/`にある同名ファイルの無変更コピーです（Moddable Tech, Inc.、LGPL 3.0以降）。同じ理由でプラットフォーム内に同梱し、`pins/audioout`として登録しています。
+`firmware/host/platforms/sanny/pins-audioout/`の`audioout.js`、`sbc_decoder.c`、`sbc_decoder.h`、`dvi_adpcm_decode.c`はSDKの`modules/pins/i2s/`にある同名ファイルの無変更コピー、`audioout.c`は同ファイルのコピーにサンニー向けの変更（`SANNY:`コメント付き：再生開始時の20msフェードインと停止前の無音フラッシュでポップ音を抑制）を加えたものです（Moddable Tech, Inc.、LGPL 3.0以降）。同じ理由でプラットフォーム内に同梱し、`pins/audioout`として登録しています。
 
 GC9A01液晶ドライバーとバックライトの実装はSDKから参照します。ファームウェアを再配布する場合は、使用したSDKの対応するソースと再ビルド手順も保持してください。固定したSDKソースのURL:
 https://github.com/Moddable-OpenSource/moddable/tree/2d54ac4308501a03f45d4fcfe33beee45ee44ac4

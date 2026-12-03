@@ -393,7 +393,7 @@ void xs_audioin_read(xsMachine *the)
 				else
 #endif
 				{
-					*samples = (*(uint32_t*)input->playPos) & 0xffff;		// take the bottom 16 bits
+					*samples = (*(uint32_t*)input->playPos) >> 16;		// SANNY: take the top 16 bits (WS-high slot: this board's mic data)
 					bias += *samples++;
 					input->playPos += 4;
 				}
@@ -426,7 +426,7 @@ void xs_audioin_read(xsMachine *the)
 				else
 #endif
 				{
-					*samples = (*(uint32_t*)input->playPos) & 0xffff;		// take the bottom 16 bits
+					*samples = (*(uint32_t*)input->playPos) >> 16;		// SANNY: take the top 16 bits (WS-high slot: this board's mic data)
 					bias += *samples++;
 					input->playPos += 4;
 				}
@@ -558,16 +558,19 @@ void audioInLoop(void *pvParameter)
 	}
 #else
 	// BOTH captures interleaved left/right frames even when read() returns mono.
+	// SANNY: always capture stereo frames on both slots. The INMP441 on this
+	// board drives the WS-high slot only, and ESP-IDF mono mode packs samples
+	// contiguously, which breaks the interleaved-frame layout read() expects
+	// (it produced half-rate, aliased audio). Mono extraction in read() takes
+	// the high half of each frame, where this microphone's data lives.
 	i2s_std_config_t rx_std_cfg = {
 		.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(input->sampleRate),
 #if MODDEF_AUDIOIN_I2S_FORMAT_I2S
 		.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-			((2 == MODDEF_AUDIOIN_NUMCHANNELS) || (I2S_STD_SLOT_BOTH == MODDEF_AUDIOIN_I2S_SLOT))
-			? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO),
+			I2S_SLOT_MODE_STEREO),
 #else
 		.slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-			((2 == MODDEF_AUDIOIN_NUMCHANNELS) || (I2S_STD_SLOT_BOTH == MODDEF_AUDIOIN_I2S_SLOT))
-			? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO),
+			I2S_SLOT_MODE_STEREO),
 #endif
 		.gpio_cfg = {
 			.mclk = MODDEF_AUDIOIN_I2S_MCK_PIN,
@@ -582,9 +585,7 @@ void audioInLoop(void *pvParameter)
 			}
 		}
 	};
-	rx_std_cfg.slot_cfg.slot_mask = (2 == MODDEF_AUDIOIN_NUMCHANNELS)
-		? I2S_STD_SLOT_BOTH
-		: MODDEF_AUDIOIN_I2S_SLOT; 		//@@
+	rx_std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;		// SANNY: see stereo note above
 
 	err = i2s_channel_init_std_mode(input->handle, &rx_std_cfg);
 	if (err) {
