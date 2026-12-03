@@ -29,6 +29,7 @@
 #include "driver/i2s_pdm.h"
 #include "esp_adc/adc_continuous.h"
 #include "soc/soc_caps.h"
+#include "esp_timer.h"	// SANNYDBG
 
 #include "builtinCommon.h"
 
@@ -125,6 +126,10 @@ struct AudioInputRecord {
 	SemaphoreHandle_t	mutex;
 	TaskHandle_t		task;
 	uint8_t		state;
+	uint32_t	dbgBytes;	// SANNYDBG
+	uint32_t	dbgStartMs;	// SANNYDBG
+	uint32_t	dbgNextLog;	// SANNYDBG
+	uint8_t		dbgDumped;	// SANNYDBG
 
 	uint8_t		*recPos;
 	uint8_t		*playPos;
@@ -339,6 +344,15 @@ void xs_audioin_read(xsMachine *the)
 
 	xSemaphoreTake(input->mutex, portMAX_DELAY);
 	available = amtReadable(input);
+	if (!input->dbgDumped && (available >= 32)) {	// SANNYDBG: dump first raw frames once
+		char dbgBuf[256];
+		uint32_t *w = (uint32_t *)input->playPos;
+		sprintf(dbgBuf, "SANNYDBG raw %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx",
+			(unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3],
+			(unsigned long)w[4], (unsigned long)w[5], (unsigned long)w[6], (unsigned long)w[7]);
+		modLog(dbgBuf);
+		input->dbgDumped = 1;
+	}
 	xSemaphoreGive(input->mutex);
 
 	if ((input->numChannels == 1) && !(AUDIOIN_MONO16_PACKED && (16 == input->bitsPerSample)))
@@ -565,13 +579,12 @@ void audioInLoop(void *pvParameter)
 	// the high half of each frame, where this microphone's data lives.
 	i2s_std_config_t rx_std_cfg = {
 		.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(input->sampleRate),
-#if MODDEF_AUDIOIN_I2S_FORMAT_I2S
+		// SANNY: Philips format forced. MODDEF_AUDIOIN_I2S_FORMAT_I2S is not
+		// defined in this build, so the stock #if silently selected the MSB
+		// slot config; the INMP441 outputs Philips I2S, and MSB sampling
+		// shifts every sample by one bit (2x amplitude, harsh distortion).
 		.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
 			I2S_SLOT_MODE_STEREO),
-#else
-		.slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-			I2S_SLOT_MODE_STEREO),
-#endif
 		.gpio_cfg = {
 			.mclk = MODDEF_AUDIOIN_I2S_MCK_PIN,
 			.bclk = MODDEF_AUDIOIN_I2S_BCK_PIN,
@@ -709,6 +722,16 @@ void audioInLoop(void *pvParameter)
 				xSemaphoreTake(input->mutex, portMAX_DELAY);
 				input->recPos += bytes_read;
 				xSemaphoreGive(input->mutex);
+				// SANNYDBG: log the raw delivery rate (32 KB milestones)
+				if (0 == input->dbgStartMs)
+					input->dbgStartMs = (uint32_t)(esp_timer_get_time() / 1000);
+				input->dbgBytes += bytes_read;
+				if (input->dbgBytes >= input->dbgNextLog) {
+					char dbgBuf[96];
+					input->dbgNextLog += 32768;
+					sprintf(dbgBuf, "SANNYDBG in %lu bytes at %lu ms", (unsigned long)input->dbgBytes, (unsigned long)((uint32_t)(esp_timer_get_time() / 1000) - input->dbgStartMs));
+					modLog(dbgBuf);
+				}
 			}
 		}
 #endif
@@ -748,6 +771,10 @@ done:
 void xs_audioin_start(xsMachine *the)
 {
 	AudioInput input = xsmcGetHostDataValidate(xsThis, (void *)&xsAudioInHooks);
+	input->dbgBytes = 0;	// SANNYDBG
+	input->dbgStartMs = 0;	// SANNYDBG
+	input->dbgNextLog = 32768;	// SANNYDBG
+	input->dbgDumped = 0;	// SANNYDBG
 	input->state = kStateRecording;
 	xTaskNotify(input->task, kStateRecording, eSetValueWithOverwrite);
 }
