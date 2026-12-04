@@ -13,6 +13,25 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
   if (config.sannyAudioDisabled) {
     for (const key of ['speakStackchan', 'playTone', 'recordPlayback']) robot.drawer.removeDrawerButton(key)
   }
+  if (!config.sannyAudioDisabled) {
+    // Prime both audio paths once shortly after boot. The first recording
+    // after power-on used to come back with a harsh burst: the output path
+    // (shared I2S clocks / amplifier) only settles after it has run once,
+    // and the first capture start is unsettled as well. A silent tone plus
+    // a short throwaway recording move both first-use effects to boot
+    // time, where nobody is listening yet.
+    Timer.set(() => {
+      void (async () => {
+        try {
+          await robot.tone(880, 60, 0)
+          await robot.record(250)
+          trace('[SannyAudioPrime] done\n')
+        } catch (error) {
+          trace(`[SannyAudioPrime] error ${String(error)}\n`)
+        }
+      })()
+    }, 1500)
+  }
   if (config.sannyAudioProbe) {
     let busy = false
     let testLevel = 4096
