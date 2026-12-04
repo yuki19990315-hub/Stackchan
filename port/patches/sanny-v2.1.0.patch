@@ -386,3 +386,147 @@ diff --git a/firmware/host/modules/ui/components/bubble/speech-balloon.ts b/firm
    }
  
    const applyHeight = (self: ResizableContainer, height: number) => {
+diff --git a/firmware/host/modules/ui/components/face/jitome/geometry.ts b/firmware/host/modules/ui/components/face/jitome/geometry.ts
+index 69f55b3..496ba58 100644
+--- a/firmware/host/modules/ui/components/face/jitome/geometry.ts
++++ b/firmware/host/modules/ui/components/face/jitome/geometry.ts
+@@ -1,5 +1,13 @@
++import config from 'mc/config'
++
+ /** Approved 320x240 preview, in device pixels. All buffers live for the face lifetime. */
+ export const TOPOLOGY = ['MCC', 'MLLL', 'MCLC MCLC', 'MCLC', 'MCC', 'MLLL', 'MCLC MCLC', 'MCLC', 'MCC']
++
++// Sanny port: targets that configure a face width (the round 240x240 panel)
++// remap the approved 320x240 coordinates onto their screen, uniformly scaled
++// around the screen centre. Other targets keep the original coordinates.
++const ROUND_FIT = config.faceWidth !== undefined
++const ROUND_SCALE = (config.uiScreenWidth ?? 320) / 320
+ const COUNTS = [7, 4, 16, 8, 7, 4, 16, 8, 7]
+ const unit = (n: number, fallback: number) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback)
+ const gaze = (n: number) => (Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0)
+@@ -127,8 +135,14 @@ export class JitomeGeometry {
+         bottom = -Infinity
+       const oldMaskBottom = previous[5]
+       for (let i = 0; i < points.length; i += 2) {
+-        const px = Math.round((160 + (points[i] - 160) * 1.5) * 64) / 64
+-        const py = Math.round((144 + (points[i + 1] - 144) * 1.5) * 64) / 64
++        let px = 160 + (points[i] - 160) * 1.5
++        let py = 144 + (points[i + 1] - 144) * 1.5
++        if (ROUND_FIT) {
++          px = 120 + (px - 160) * ROUND_SCALE
++          py = 120 + (py - 120) * ROUND_SCALE
++        }
++        px = Math.round(px * 64) / 64
++        py = Math.round(py * 64) / 64
+         points[i] = px
+         points[i + 1] = py
+         if (px !== previous[i] || py !== previous[i + 1]) changed = true
+diff --git a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
+index ae66f14..113ac33 100644
+--- a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
++++ b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
+@@ -1,5 +1,6 @@
+ import { Outline } from 'commodetto/outline'
+ import { type FaceSkinPalette, updateFaceSkinPalette } from 'face-skin'
++import config from 'mc/config'
+ import { copyFaceState, createFaceState, type FaceState } from 'face-state'
+ import { JitomeGeometry, TOPOLOGY } from 'jitome-face/geometry'
+ import { Container, type Container as PiuContainer, type Port as PiuPort, Port } from 'piu/MC'
+@@ -12,7 +13,14 @@ interface ReusableOutline extends Outline {
+ }
+ 
+ const OUTLINE_PARTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8]
+-const MOUTH_BASELINE = 189
++// Sanny port: on targets with a configured face width (round panel), the
++// canvas and the mouth baseline follow the same centre scale the geometry
++// applies, so the mouth pivots around its remapped position. Other targets
++// keep the approved 320x240 layout.
++const SCREEN_WIDTH = config.uiScreenWidth ?? 320
++const SCREEN_HEIGHT = config.uiScreenHeight ?? 240
++const MOUTH_BASELINE =
++  config.faceWidth === undefined ? 189 : Math.round(120 + (189 - 120) * ((config.uiScreenWidth ?? 320) / 320))
+ let reusableOutlineSupport: boolean | undefined
+ 
+ /** Whether the active Moddable SDK can render the built-in Jitome face. */
+@@ -113,8 +121,8 @@ class JitomeBehavior extends Behavior {
+         shape = new Shape(null, {
+           left: 0,
+           top: lowerMouth ? MOUTH_BASELINE : 0,
+-          width: 320,
+-          height: lowerMouth ? 240 - MOUTH_BASELINE : index === 8 ? MOUTH_BASELINE : 240,
++          width: SCREEN_WIDTH,
++          height: lowerMouth ? SCREEN_HEIGHT - MOUTH_BASELINE : index === 8 ? MOUTH_BASELINE : SCREEN_HEIGHT,
+         }) as PiuShape
+       this.outlines.push(outline)
+       if (lowerMouth) this.transformOutline(index)
+@@ -122,7 +130,7 @@ class JitomeBehavior extends Behavior {
+       this.shapes.push(shape)
+       content.add(shape)
+     }
+-    this.invalidator = new Port(null, { left: 0, top: 0, width: 320, height: 240 }) as PiuPort
++    this.invalidator = new Port(null, { left: 0, top: 0, width: SCREEN_WIDTH, height: SCREEN_HEIGHT }) as PiuPort
+     content.add(this.invalidator)
+     this.applySkin(content, updateFaceSkinPalette(null, this.desired))
+   }
+@@ -236,7 +244,15 @@ class JitomeBehavior extends Behavior {
+ export function createJitomeFace(): { readonly content: PiuContainer } {
+   if (!isJitomeFaceSupported()) throw new Error('JitomeFace requires Moddable SDK 9.5.0 or later')
+   const behavior = new JitomeBehavior()
+-  const content = new Container(null, { left: 0, top: 0, width: 320, height: 240, clip: true, active: true, behavior })
++  const content = new Container(null, {
++    left: 0,
++    top: 0,
++    width: SCREEN_WIDTH,
++    height: SCREEN_HEIGHT,
++    clip: true,
++    active: true,
++    behavior,
++  })
+   behavior.attach(content)
+   return { content }
+ }
+diff --git a/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts b/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
+index 1808741..2e35b66 100644
+--- a/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
++++ b/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
+@@ -1,21 +1,36 @@
+ import { type FaceBaseParams, SimpleFace } from 'behaviors/face'
++import config from 'mc/config'
++
++// Sanny port: on targets that configure a face width (the round panel), the
++// platform overlay supplies the glasses texture reduced so the lenses stay
++// over the SimpleFace eyes (lens spacing 132px in the texture, eye spacing
++// 140 * faceWidth / 200 on the face), and the expansion shrinks by the same
++// factor. Other targets keep the original 252px layout.
++const FACE_WIDTH = config.faceWidth as number | undefined
++const GLASSES_SCALE = FACE_WIDTH === undefined ? 1 : (FACE_WIDTH * 0.7) / 132
++const GLASSES_WIDTH = Math.round(252 * GLASSES_SCALE)
++const GLASSES_HEIGHT = Math.round(52 * GLASSES_SCALE)
++const GLASSES_TOP = GLASSES_SCALE === 1 ? 7 : Math.round(33 - 25.5 * GLASSES_SCALE)
+ 
+ export class DealWithItFace extends SimpleFace {
+   constructor(params: FaceBaseParams = {}) {
+     // Expand symmetrically so the full texture fits the existing FaceView clip.
+     // The mouth's screen position stays identical to SimpleFace.
+-    super({ ...params, left: (params.left ?? 60) - 26, width: (params.width ?? 200) + 52 })
++    const baseWidth = params.width ?? FACE_WIDTH ?? 200
++    const expand = FACE_WIDTH === undefined ? 52 : GLASSES_WIDTH - baseWidth
++    const shift = Math.floor(expand / 2)
++    super({ ...params, left: (params.left ?? config.faceLeft ?? 60) - shift, width: baseWidth + expand })
+     if (this.behavior) Object.assign(this.behavior, { preservePositionOnSwap: false })
+     // Keep the actual SimpleFace mouth, layout and behavior; replace its eyes.
+     for (let i = 0; i < 2; i++) {
+       if (this.first) this.remove(this.first)
+     }
+     // Texture-backed skins must be created at runtime, after WASM preloading.
+-    const glassesSkin = new Skin({ texture: { path: 'deal-with-it-eyes.png' }, width: 252, height: 52 })
+-    const glasses = new Content(null, { left: 0, top: 7, width: 252, height: 52, skin: glassesSkin })
++    const glassesSkin = new Skin({ texture: { path: 'deal-with-it-eyes.png' }, width: GLASSES_WIDTH, height: GLASSES_HEIGHT })
++    const glasses = new Content(null, { left: 0, top: GLASSES_TOP, width: GLASSES_WIDTH, height: GLASSES_HEIGHT, skin: glassesSkin })
+     if (this.first) {
+       const mouth = this.first
+-      mouth.coordinates = { ...mouth.coordinates, left: (mouth.coordinates.left ?? 0) + 26 }
++      mouth.coordinates = { ...mouth.coordinates, left: (mouth.coordinates.left ?? 0) + shift }
+       this.insert(glasses, mouth)
+     } else this.add(glasses)
+   }
