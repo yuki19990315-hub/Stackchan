@@ -16,11 +16,13 @@
     "sdk-lockdown/device": "../platforms/sanny/sdk-lockdowndevice",
     "sanny/lockdown-network": "../platforms/sanny/lockdown-network",
     "embedded:io/audio/in": "../platforms/sanny/audioin",
+    "keyboard": "../platforms/sanny/keyboard/keyboard",
     "~": [
       "$(MODDABLE)/modules/embedded/system/lockdowndevice",
       "$(MODULES)/pins/i2s/audioout",
       "$(MODDABLE)/modules/embedded/io/audio/in/esp32/audioin",
-      "$(MODDABLE)/modules/embedded/io/audio/in/win/audioin"
+      "$(MODDABLE)/modules/embedded/io/audio/in/win/audioin",
+      "$(MODDABLE)/modules/input/expanding-keyboard/horizontal/keyboard"
     ],
     "sanny/audio-probe": "../platforms/sanny/audio-probe-disabled",
     "sanny/mic-meter": "../platforms/sanny/mic-meter",
@@ -55,7 +57,16 @@
         "characterFiles": "../platforms/sanny/fonts/SannyJP-chars.txt",
         "characters": " ",
         "blocks": []
-      }
+      },
+      "../platforms/sanny/keyboard/assets/sanny-horz-glyph-strip",
+      "../platforms/sanny/keyboard/assets/sanny-horz-bottom-row",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-20w",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-22w",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-24w",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-26w",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-28w",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-30w",
+      "../platforms/sanny/keyboard/assets/sanny-horz-7pt-32w"
     ]
   }
 }

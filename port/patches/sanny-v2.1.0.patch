@@ -530,3 +530,79 @@ index 1808741..2e35b66 100644
        this.insert(glasses, mouth)
      } else this.add(glasses)
    }
+diff --git a/firmware/host/modules/ui/views/settings/settings-view.ts b/firmware/host/modules/ui/views/settings/settings-view.ts
+index f8bad9c..2506958 100644
+--- a/firmware/host/modules/ui/views/settings/settings-view.ts
++++ b/firmware/host/modules/ui/views/settings/settings-view.ts
+@@ -1,5 +1,6 @@
+ import { KeyboardField } from 'common/keyboard'
+ import { HorizontalExpandingKeyboard } from 'keyboard'
++import config from 'mc/config'
+ import { localize, type SupportedLocale } from 'localization'
+ import type {
+   Application as PiuApplication,
+@@ -108,6 +109,10 @@ const PASSWORD_SSID_HEIGHT = 12
+ const PASSWORD_FIELD_TOP = UI.headerHeight + PASSWORD_SSID_HEIGHT
+ const PASSWORD_FIELD_HEIGHT = 20
+ const PASSWORD_KEYBOARD_HEIGHT = 164
++// Sanny port: paired action buttons sized from the actual panel width
++// (upstream hardcodes 148px halves for a 320px panel).
++const ACTION_PAIR_WIDTH = Math.floor((UI.screenWidth - 24) / 2)
++const ACTION_PAIR_SECOND_LEFT = 16 + ACTION_PAIR_WIDTH
+ const MAX_SSID_CHARS = 30
+ const TIMEZONE_ACTION_HEIGHT = UI.touchTarget + 16
+ const VOLUME_SLIDER_TRACK_INSET = 12
+@@ -150,7 +155,7 @@ function getKeyboardFieldSkinTemplate(): SkinTemplate {
+ function getKeyboardFieldStyleTemplate(): StyleTemplate {
+   if (!keyboardFieldStyleTemplate) {
+     keyboardFieldStyleTemplate = Style.template({
+-      font: '20px Open Sans',
++      font: config.keyboardFont ?? '20px Open Sans',
+       color: '#000000',
+       horizontal: 'left',
+       vertical: 'middle',
+@@ -423,7 +428,7 @@ const SettingsWifiView = {
+     const bootState = { connected: context.state.status.wifi === SettingsStatusValue.CONNECTED }
+     const scan = new ActionButton(
+       { icon: 'scan', label: localize('settings.scan'), onTap: context.actions.scanWifi },
+-      { left: 8, top: ACTION_TOP, width: 148 },
++      { left: 8, top: ACTION_TOP, width: ACTION_PAIR_WIDTH },
+     )
+     const boot = new ActionButton(
+       {
+@@ -435,7 +440,7 @@ const SettingsWifiView = {
+         },
+         tone: 'success',
+       },
+-      { left: 164, top: ACTION_TOP, width: 148 },
++      { left: ACTION_PAIR_SECOND_LEFT, top: ACTION_TOP, width: ACTION_PAIR_WIDTH },
+     )
+     const handles: SettingsWifiViewHandles = {
+       wifi: new Label(null, {
+@@ -569,7 +574,7 @@ function updateSettingsNetworks(handles: SettingsWifiViewHandles, networks: read
+               port.fillColor(UI.colors.surface, 0, 0, port.width, port.height)
+               port.fillColor(UI.colors.surfacePressed, 0, port.height - 1, port.width, 1)
+               drawSignalIcon(port, this.data.network.signal, 10, 11)
+-              port.drawString(fitSSID(this.data.network.ssid), getNetworkStyle(), UI.colors.text, 42, 4, 268, 32)
++              port.drawString(fitSSID(this.data.network.ssid), getNetworkStyle(), UI.colors.text, 42, 4, UI.screenWidth - 52, 32)
+             }
+           },
+         }),
+@@ -608,7 +613,7 @@ const SettingsOfflineView = {
+             label: localize('settings.cancel'),
+             onTap: () => context.actions.navigate(SettingsViewId.WIFI),
+           },
+-          { left: 8, bottom: 16, width: 148 },
++          { left: 8, bottom: 16, width: ACTION_PAIR_WIDTH },
+         ),
+         new ActionButton(
+           {
+@@ -617,7 +622,7 @@ const SettingsOfflineView = {
+             onTap: context.actions.bootOffline,
+             tone: 'danger',
+           },
+-          { left: 164, bottom: 16, width: 148 },
++          { left: ACTION_PAIR_SECOND_LEFT, bottom: 16, width: ACTION_PAIR_WIDTH },
+         ),
+       ],
+     })

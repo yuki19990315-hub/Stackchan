@@ -44,6 +44,7 @@
     "faceTop": 60,
     "uiScreenWidth": 240,
     "uiScreenHeight": 240,
+    "keyboardFont": "SannyJP-16",
     "uiSafeInset": 24,
     "touchCount": 1,
     "touchIntervalMs": 20,
