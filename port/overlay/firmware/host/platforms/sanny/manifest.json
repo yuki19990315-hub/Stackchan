@@ -59,6 +59,11 @@
       "language": "ja"
     },
     "led": {},
+ "tts": {
+  "type": "voicevox",
+  "host": "192.168.0.81",
+  "port": 50021
+ },
     "enablePowerButton": false,
     "startupSound": "",
     "sannyAudioDisabled": false,
