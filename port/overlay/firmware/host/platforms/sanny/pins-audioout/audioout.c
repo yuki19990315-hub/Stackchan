@@ -1613,8 +1613,18 @@ void audioOutLoop(void *pvParameter)
 #elif MODDEF_AUDIOOUT_I2S_DAC
 				dac_continuous_disable(out->dacHandle);
 #else
-				// SANNY: flush one buffer of silence before stopping the clocks,
-				// so playback does not end on an abrupt sample step (pop).
+				// SANNY: fade the last mixed buffer out to zero and flush one
+				// buffer of silence before stopping the clocks, so playback
+				// neither ends on an abrupt sample step nor clicks when the
+				// amplifier drops into shutdown as the clocks stop (pop).
+				{
+					OUTPUTSAMPLETYPE *samples = (OUTPUTSAMPLETYPE *)out->buffer;
+					uint32_t count = sizeof(out->buffer) / sizeof(OUTPUTSAMPLETYPE);
+					uint32_t i;
+					for (i = 0; i < count; i++)
+						samples[i] = (OUTPUTSAMPLETYPE)(((int32_t)samples[i] * (int32_t)(count - i)) / (int32_t)count);
+				}
+				i2s_channel_write(out->tx_handle, (const char *)out->buffer, sizeof(out->buffer), &bytes_written, portMAX_DELAY);
 				c_memset(out->buffer, 0, sizeof(out->buffer));
 				i2s_channel_write(out->tx_handle, (const char *)out->buffer, sizeof(out->buffer), &bytes_written, portMAX_DELAY);
 				i2s_channel_disable(out->tx_handle);
@@ -1658,6 +1668,11 @@ void audioOutLoop(void *pvParameter)
 				esp_pm_lock_acquire((esp_pm_lock_handle_t)out->pmLock);
 				out->pmLocked = 1;
 			}
+			// SANNY: pre-roll two buffers of silence so the amplifier wakes
+			// up on zeros when the clocks start, then the fade-in takes over.
+			c_memset(out->buffer, 0, sizeof(out->buffer));
+			i2s_channel_write(out->tx_handle, (const char *)out->buffer, sizeof(out->buffer), &bytes_written, portMAX_DELAY);
+			i2s_channel_write(out->tx_handle, (const char *)out->buffer, sizeof(out->buffer), &bytes_written, portMAX_DELAY);
 			out->fadeInTotal = out->fadeInRemaining = (out->sampleRate / 50) * (out->bytesPerFrame / sizeof(OUTPUTSAMPLETYPE));	// SANNY: 20 ms fade-in, in sample values
 			stopped = false;
 		}
