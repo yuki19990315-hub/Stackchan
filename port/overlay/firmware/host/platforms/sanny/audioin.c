@@ -649,6 +649,25 @@ void audioInLoop(void *pvParameter)
 			if (!enabled)
 				i2s_channel_enable(input->handle);
 			enabled = true;
+
+			// SANNY: discard the first ~200 ms of frames whenever the
+			// channel (re)starts. The first capture after the I2S clocks
+			// start is unsettled on this board and plays back as a harsh
+			// burst on the first recording after boot; later recordings
+			// and pure playback are clean, so the garbage is generated
+			// on the capture side at start. Dropping the frames here
+			// keeps them out of the ring buffer.
+			{
+				uint8_t scratch[512];
+				uint32_t discardBytes = (input->sampleRate / 5) * 4;	// 200 ms of 16-bit stereo frames
+				while (discardBytes) {
+					uint32_t use = (discardBytes > sizeof(scratch)) ? (uint32_t)sizeof(scratch) : discardBytes;
+					size_t got = 0;
+					if (i2s_channel_read(input->handle, scratch, use, &got, AUDIO_IN_TIMEOUT) || (0 == got))
+						break;
+					discardBytes -= (uint32_t)got;
+				}
+			}
 #endif
 
 			stopped = false;
