@@ -61,9 +61,10 @@
       "left": 48,
       "right": 48,
       "bottom": 40,
-      "minHeight": 44,
+      "minHeight": 40,
       "maxHeight": 160,
-      "font": "SannyJP-16"
+      "font": "SannyJP-16",
+      "paddingY": 6
     },
     "multiRowBalloonLayout": {
       "left": 48,

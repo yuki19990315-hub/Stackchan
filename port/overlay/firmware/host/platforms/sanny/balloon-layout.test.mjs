@@ -40,16 +40,18 @@ async function load(file,config) {
 
 test('actual speech balloon wraps and resizes within the circle without forcing row-label mode',async()=>{
   const {config}=JSON.parse(await readFile(new URL('./manifest.json',import.meta.url),'utf8'));
+  const padY=config.speechBalloonLayout.paddingY??10;
+  const minH=config.speechBalloonLayout.minHeight??44;
   const {SpeechBalloon}=await load('speech-balloon.ts',config);
   const bubble=new SpeechBalloon({text:'入力 994'});
   bubble.behavior.onDisplaying(bubble);
-  assert.equal(bubble.width,144);assert.equal(bubble.height,44);insideDisk(bubble);
+  assert.equal(bubble.width,144);assert.equal(bubble.height,minH);insideDisk(bubble);
   assert.ok(bubble.children.some(c=>c.string==='入力 994'),'ordinary setText must remain visible');
   bubble.behavior.setText(bubble,'長い文章を折り返して表示します。'.repeat(30));
-  assert.ok(bubble.height<=160);assert.ok(bubble.height>44);insideDisk(bubble);
-  assert.equal((bubble.height-20)%16,0,'cap at complete text rows');
+  assert.ok(bubble.height<=160);assert.ok(bubble.height>minH);insideDisk(bubble);
+  assert.equal((bubble.height-padY*2)%16,0,'cap at complete text rows');
   bubble.behavior.setText(bubble,'短い文');
-  assert.equal(bubble.height,44);insideDisk(bubble);
+  assert.equal(bubble.height,minH);insideDisk(bubble);
 });
 
 test('multirow balloon is inset, while other targets retain original speech defaults',async()=>{
@@ -63,6 +65,7 @@ test('multirow balloon is inset, while other targets retain original speech defa
 
 test('capped streamed rows retain the newest lines inside the text viewport',async()=>{
   const {config}=JSON.parse(await readFile(new URL('./manifest.json',import.meta.url),'utf8'));
+  const padY=config.speechBalloonLayout.paddingY??10;
   config.speechBalloonLayout.maxHeight=100;
   const {SpeechBalloon}=await load('speech-balloon.ts',config);
   const bubble=new SpeechBalloon({rows:8});bubble.behavior.onDisplaying(bubble);
@@ -70,6 +73,6 @@ test('capped streamed rows retain the newest lines inside the text viewport',asy
   const labels=bubble.children.filter(c=>typeof c.string==='string');
   assert.equal(labels.length,5);
   assert.equal(labels.at(-1).string,'row7');
-  assert.ok(labels.at(-1).top+labels.at(-1).height<=bubble.height-10);
+  assert.ok(labels.at(-1).top+labels.at(-1).height<=bubble.height-padY);
   insideDisk(bubble);
 });
