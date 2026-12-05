@@ -17,16 +17,24 @@ declare const device: {
   }
 }
 
-// ---- sanny chat: push-to-talk conversation via the PC chat server ----
-// Drawer button "会話": record 5s -> POST the WAV to the PC chat server
+// ---- sanny chat: conversation mode via the PC chat server ----
+// Drawer button "会話モード" toggles a hands-free conversation loop:
+// record 5s chunks (silent chunks are skipped, and while the user is
+// still speaking the recording is extended chunk by chunk, up to 15s)
+// -> POST the WAV to the PC chat server
 // (~/workspace/stackchan-chat-server/server.py, http://192.168.0.81:50022/chat)
 // -> play the reply WAV with RMS-driven mouth animation, show the reply
-// text in a balloon. Same HTTP client pattern as tts-voicevox.ts;
-// same mouth-timer shape as the android-usb-audio presentation.
+// text in a balloon, then listen again. Two consecutive server failures
+// turn the mode off by themselves. Same HTTP client pattern as
+// tts-voicevox.ts; same mouth-timer shape as the android-usb-audio
+// presentation.
 const CHAT_SERVER_HOST = '192.168.0.81'
 const CHAT_SERVER_PORT = 50022
 const CHAT_RECORD_MS = 5000
+const CHAT_MAX_CHUNKS = 3
 const CHAT_MOUTH_WINDOW_MS = 100
+const CHAT_SPEECH_LEVEL = 0.08
+const CHAT_MAX_FAILURES = 2
 
 type ChatResult = {
   status: number
@@ -56,6 +64,31 @@ function mouthLevelsForWav(wav: ArrayBuffer): number[] | null {
       levels.push(Math.min(Math.sqrt(sum / (end - i)) / 6000, 1))
     }
     return levels
+  } catch {
+    return null
+  }
+}
+
+function concatWavs(a: ArrayBuffer, b: ArrayBuffer): ArrayBuffer | null {
+  try {
+    if (a.byteLength <= 44 || b.byteLength <= 44) return null
+    const va = new DataView(a)
+    const vb = new DataView(b)
+    // Both must be 16-bit PCM mono WAVs with the same sample rate.
+    if (va.getUint16(20, true) !== 1 || vb.getUint16(20, true) !== 1) return null
+    if (va.getUint16(22, true) !== vb.getUint16(22, true)) return null
+    if (va.getUint32(24, true) !== vb.getUint32(24, true)) return null
+    if (va.getUint16(34, true) !== 16 || vb.getUint16(34, true) !== 16) return null
+    const dataA = a.byteLength - 44
+    const dataB = b.byteLength - 44
+    const out = new Uint8Array(44 + dataA + dataB)
+    out.set(new Uint8Array(a, 0, 44), 0)
+    out.set(new Uint8Array(a, 44, dataA), 44)
+    out.set(new Uint8Array(b, 44, dataB), 44 + dataA)
+    const view = new DataView(out.buffer)
+    view.setUint32(4, 36 + dataA + dataB, true)
+    view.setUint32(40, dataA + dataB, true)
+    return out.buffer
   } catch {
     return null
   }
@@ -161,73 +194,119 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         }
       })()
     }, 1500)
-    // Push-to-talk conversation (B route): one button press = one round trip.
-    let chatBusy = false
-    const runChat = async () => {
-      if (chatBusy) return
-      chatBusy = true
-      robot.ui.closeDrawer()
-      robot.showBalloon('聞いてるよ…')
+    // Conversation mode (B route): the drawer button toggles a loop.
+    // ON: listen -> send speech -> play the reply -> listen again.
+    // OFF: the loop stops after the step it is in; a reply that is
+    // already playing is allowed to finish.
+    let chatModeOn = false
+    let chatLoopRunning = false
+    const runChatLoop = async () => {
+      if (chatLoopRunning) return
+      chatLoopRunning = true
+      let failures = 0
       try {
-        const wav = await robot.record(CHAT_RECORD_MS)
-        trace(`[SannyChat] recorded bytes=${wav.byteLength}\n`)
-        if (wav.byteLength <= 44) {
-          robot.showBalloon('録音できなかった')
-          return
-        }
-        robot.showBalloon('考えてる…')
-        const result = await postChatAudio(wav)
-        trace(`[SannyChat] status=${result.status} heard=${result.transcript} reply=${result.reply}\n`)
-        if (result.status !== 200 || result.body.byteLength <= 44) {
-          let reason = 'サーバにつながらない'
-          if (result.body.byteLength > 0) {
-            try {
-              const obj = JSON.parse(String.fromArrayBuffer(result.body))
-              if (typeof obj?.error === 'string' && obj.error) reason = obj.error
-            } catch {
-              // Not JSON: keep the default reason.
-            }
+        while (chatModeOn) {
+          robot.showBalloon('聞いてるよ…')
+          let wav = await robot.record(CHAT_RECORD_MS)
+          if (!chatModeOn) break
+          if (wav.byteLength <= 44) continue
+          // While the user is still speaking at the end of a chunk,
+          // keep recording and append, up to CHAT_MAX_CHUNKS chunks.
+          let chunks = 1
+          while (chunks < CHAT_MAX_CHUNKS) {
+            const levels = mouthLevelsForWav(wav)
+            if (!levels || levels.length < 10) break
+            if (!levels.slice(-10).some(v => v >= CHAT_SPEECH_LEVEL)) break
+            const next = await robot.record(CHAT_RECORD_MS)
+            if (!chatModeOn) break
+            const joined = concatWavs(wav, next)
+            if (!joined) break
+            wav = joined
+            chunks += 1
           }
-          robot.showBalloon(reason)
-          Timer.set(() => robot.hideBalloon(), 4000)
-          return
-        }
-        robot.showBalloon(result.reply || '…')
-        const levels = mouthLevelsForWav(result.body)
-        let step = 0
-        let shown = -1
-        let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
-        if (levels && levels.length > 0) {
-          mouthTimer = Timer.repeat(() => {
-            if (step >= levels.length) return
-            const v = levels[step++]
-            if (v !== shown) {
-              shown = v
-              robot.face.setMouthOpen(v)
+          if (!chatModeOn) break
+          // Skip chunks that contain no speech at all.
+          const levels = mouthLevelsForWav(wav)
+          if (!levels || !levels.some(v => v >= CHAT_SPEECH_LEVEL)) continue
+          trace(`[SannyChat] recorded bytes=${wav.byteLength} chunks=${chunks}\n`)
+          robot.showBalloon('考えてる…')
+          let result: ChatResult
+          try {
+            result = await postChatAudio(wav)
+          } catch (error) {
+            trace(`[SannyChat] error ${String(error)}\n`)
+            failures += 1
+            robot.showBalloon('サーバにつながらない')
+            if (failures >= CHAT_MAX_FAILURES) {
+              chatModeOn = false
+              Timer.set(() => robot.hideBalloon(), 4000)
+              break
             }
-          }, CHAT_MOUTH_WINDOW_MS)
+            continue
+          }
+          if (!chatModeOn) break
+          trace(`[SannyChat] status=${result.status} heard=${result.transcript} reply=${result.reply}\n`)
+          if (result.status !== 200 || result.body.byteLength <= 44) {
+            let reason = 'サーバにつながらない'
+            if (result.body.byteLength > 0) {
+              try {
+                const obj = JSON.parse(String.fromArrayBuffer(result.body))
+                if (typeof obj?.error === 'string' && obj.error) reason = obj.error
+              } catch {
+                // Not JSON: keep the default reason.
+              }
+            }
+            failures += 1
+            robot.showBalloon(reason)
+            if (failures >= CHAT_MAX_FAILURES) {
+              chatModeOn = false
+              Timer.set(() => robot.hideBalloon(), 4000)
+              break
+            }
+            continue
+          }
+          failures = 0
+          robot.showBalloon(result.reply || '…')
+          const replyLevels = mouthLevelsForWav(result.body)
+          let step = 0
+          let shown = -1
+          let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
+          if (replyLevels && replyLevels.length > 0) {
+            mouthTimer = Timer.repeat(() => {
+              if (step >= replyLevels.length) return
+              const v = replyLevels[step++]
+              if (v !== shown) {
+                shown = v
+                robot.face.setMouthOpen(v)
+              }
+            }, CHAT_MOUTH_WINDOW_MS)
+          }
+          try {
+            await robot.playAudio(result.body)
+          } finally {
+            if (mouthTimer) Timer.clear(mouthTimer)
+            robot.face.setMouthOpen(0)
+          }
         }
-        try {
-          await robot.playAudio(result.body)
-        } finally {
-          if (mouthTimer) Timer.clear(mouthTimer)
-          robot.face.setMouthOpen(0)
-        }
-        Timer.set(() => robot.hideBalloon(), 8000)
-      } catch (error) {
-        trace(`[SannyChat] error ${String(error)}\n`)
-        robot.showBalloon('サーバにつながらない')
-        Timer.set(() => robot.hideBalloon(), 4000)
       } finally {
-        chatBusy = false
+        chatLoopRunning = false
       }
     }
     robot.drawer.addDrawerButton({
       key: 'sannyChat',
-      label: '会話',
+      label: '会話モード',
       icon: 'microphone',
       callback: () => {
-        void runChat()
+        if (chatModeOn) {
+          chatModeOn = false
+          robot.ui.closeDrawer()
+          robot.showBalloon('会話モードOFF')
+          Timer.set(() => robot.hideBalloon(), 2000)
+          return
+        }
+        chatModeOn = true
+        robot.ui.closeDrawer()
+        void runChatLoop()
       },
     })
   }
