@@ -23,8 +23,8 @@
   "creation": {
     "static": 0,
     "chunk": {
-      "initial": 262144,
-      "incremental": 0
+      "initial": 524288,
+      "incremental": 262144
     },
     "heap": {
       "initial": 4608,
