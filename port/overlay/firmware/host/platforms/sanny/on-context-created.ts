@@ -22,9 +22,9 @@ declare const device: {
 // The drawer button "会話モード" and a tap on the face both toggle a
 // hands-free conversation loop (the face tap reaches here through the
 // sanny patch's setFaceTouchHandler in app-controller.ts; upstream only
-// traces the tap):
-// record 5s chunks (silent chunks are skipped, and while the user is
-// still speaking the recording is extended chunk by chunk, up to 15s)
+// traces the tap): listen in 1 s chunks; ~1 s of silence after speech
+// sends the recording, and ~2 s of silence with no speech turns the
+// mode off by itself.
 // -> POST the WAV to the PC chat server
 // (~/workspace/stackchan-chat-server/server.py, http://192.168.0.81:50022/chat)
 // -> play the reply WAV with RMS-driven mouth animation, show the reply
@@ -34,8 +34,10 @@ declare const device: {
 // presentation.
 const CHAT_SERVER_HOST = '192.168.0.81'
 const CHAT_SERVER_PORT = 50022
-const CHAT_RECORD_MS = 5000
-const CHAT_MAX_CHUNKS = 3
+const CHAT_CHUNK_MS = 1000
+const CHAT_MAX_CHUNKS = 15
+const CHAT_SILENCE_TO_SEND = 1
+const CHAT_SILENCE_TO_OFF = 2
 const CHAT_MOUTH_WINDOW_MS = 100
 const CHAT_SPEECH_LEVEL = 0.08
 const CHAT_MAX_FAILURES = 2
@@ -211,31 +213,51 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       try {
         while (chatModeOn) {
           robot.showBalloon('聞いてるよ…')
+          // Listen in 1 s chunks. If speech is heard and then ~1 s of
+          // silence follows, send what was recorded so far instead of
+          // waiting out a fixed window. If nothing is said for ~2 s,
+          // turn the mode off by itself.
           // robot.record returns an OwnedAudioBuffer (a branded
           // ArrayBuffer); the joined buffer is a plain ArrayBuffer,
           // so hold the working recording as ArrayBuffer.
-          let wav: ArrayBuffer = await robot.record(CHAT_RECORD_MS)
-          if (!chatModeOn) break
-          if (wav.byteLength <= 44) continue
-          // While the user is still speaking at the end of a chunk,
-          // keep recording and append, up to CHAT_MAX_CHUNKS chunks.
-          let chunks = 1
-          while (chunks < CHAT_MAX_CHUNKS) {
-            const levels = mouthLevelsForWav(wav)
-            if (!levels || levels.length < 10) break
-            if (!levels.slice(-10).some(v => v >= CHAT_SPEECH_LEVEL)) break
-            const next = await robot.record(CHAT_RECORD_MS)
+          let wav: ArrayBuffer | null = null
+          let heardSpeech = false
+          let silentChunks = 0
+          let recordedChunks = 0
+          while (recordedChunks < CHAT_MAX_CHUNKS) {
+            let piece: ArrayBuffer
+            try {
+              piece = await robot.record(CHAT_CHUNK_MS)
+            } catch (error) {
+              trace(`[SannyChat] record error ${String(error)}\n`)
+              break
+            }
             if (!chatModeOn) break
-            const joined = concatWavs(wav, next)
-            if (!joined) break
-            wav = joined
-            chunks += 1
+            recordedChunks += 1
+            const pieceLevels = mouthLevelsForWav(piece)
+            const pieceHasSpeech = !!pieceLevels && pieceLevels.some(v => v >= CHAT_SPEECH_LEVEL)
+            if (pieceHasSpeech) {
+              heardSpeech = true
+              silentChunks = 0
+              const joined = wav ? concatWavs(wav, piece) : piece
+              if (!joined) break
+              wav = joined
+            } else if (heardSpeech) {
+              silentChunks += 1
+              if (silentChunks >= CHAT_SILENCE_TO_SEND) break
+            } else {
+              silentChunks += 1
+              if (silentChunks >= CHAT_SILENCE_TO_OFF) {
+                chatModeOn = false
+                robot.showBalloon('会話モードOFF')
+                Timer.set(() => robot.hideBalloon(), 2000)
+                break
+              }
+            }
           }
           if (!chatModeOn) break
-          // Skip chunks that contain no speech at all.
-          const levels = mouthLevelsForWav(wav)
-          if (!levels || !levels.some(v => v >= CHAT_SPEECH_LEVEL)) continue
-          trace(`[SannyChat] recorded bytes=${wav.byteLength} chunks=${chunks}\n`)
+          if (!wav) continue
+          trace(`[SannyChat] recorded bytes=${wav.byteLength} chunks=${recordedChunks}\n`)
           robot.showBalloon('考えてる…')
           let result: ChatResult
           try {
