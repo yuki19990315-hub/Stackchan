@@ -207,7 +207,10 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       try {
         while (chatModeOn) {
           robot.showBalloon('聞いてるよ…')
-          let wav = await robot.record(CHAT_RECORD_MS)
+          // robot.record returns an OwnedAudioBuffer (a branded
+          // ArrayBuffer); the joined buffer is a plain ArrayBuffer,
+          // so hold the working recording as ArrayBuffer.
+          let wav: ArrayBuffer = await robot.record(CHAT_RECORD_MS)
           if (!chatModeOn) break
           if (wav.byteLength <= 44) continue
           // While the user is still speaking at the end of a chunk,
