@@ -606,3 +606,31 @@ index f8bad9c..2506958 100644
          ),
        ],
      })
+diff --git a/firmware/host/modules/ui/application/app-controller.ts b/firmware/host/modules/ui/application/app-controller.ts
+index 2fa37d0..4b1c5ba 100644
+--- a/firmware/host/modules/ui/application/app-controller.ts
++++ b/firmware/host/modules/ui/application/app-controller.ts
+@@ -56,6 +56,15 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
+   throw new TypeError('mini app create must return a Piu Container or MiniAppInstance')
+ }
+ 
++// Sanny port: a behavior can register a handler that runs when the face
++// is tapped. Upstream only traces the tap; the sanny conversation mode
++// uses this to toggle listening on/off from the face itself.
++let faceTouchHandler: (() => void) | null = null
++
++export function setFaceTouchHandler(handler: (() => void) | null): void {
++  faceTouchHandler = handler
++}
++
+ export class AppController extends Behavior {
+   #application: PiuApplication | null = null
+   #activeMiniApp: ActiveMiniApp | null = null
+@@ -266,6 +275,7 @@ export class AppController extends Behavior {
+ 
+   onFaceTouch(): void {
+     trace('[AppController] onFaceTouch\n')
++    faceTouchHandler?.()
+     this.#application?.distribute('onAppBarReveal')
+   }
+ 

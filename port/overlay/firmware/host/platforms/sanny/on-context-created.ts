@@ -8,6 +8,7 @@ import type HTTPClient from 'embedded:network/http/client'
 import type { HTTPClientProvider } from 'embedded:network/http/client'
 import runAudioProbe from 'sanny/audio-probe'
 import { startMicCheck } from 'sanny/mic-meter'
+import { setFaceTouchHandler } from 'app-controller'
 
 declare const device: {
   network: {
@@ -18,7 +19,10 @@ declare const device: {
 }
 
 // ---- sanny chat: conversation mode via the PC chat server ----
-// Drawer button "会話モード" toggles a hands-free conversation loop:
+// The drawer button "会話モード" and a tap on the face both toggle a
+// hands-free conversation loop (the face tap reaches here through the
+// sanny patch's setFaceTouchHandler in app-controller.ts; upstream only
+// traces the tap):
 // record 5s chunks (silent chunks are skipped, and while the user is
 // still speaking the recording is extended chunk by chunk, up to 15s)
 // -> POST the WAV to the PC chat server
@@ -295,23 +299,27 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         chatLoopRunning = false
       }
     }
+    const toggleChatMode = () => {
+      if (chatModeOn) {
+        chatModeOn = false
+        robot.ui.closeDrawer()
+        robot.showBalloon('会話モードOFF')
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return
+      }
+      chatModeOn = true
+      robot.ui.closeDrawer()
+      void runChatLoop()
+    }
     robot.drawer.addDrawerButton({
       key: 'sannyChat',
       label: '会話モード',
       icon: 'microphone',
-      callback: () => {
-        if (chatModeOn) {
-          chatModeOn = false
-          robot.ui.closeDrawer()
-          robot.showBalloon('会話モードOFF')
-          Timer.set(() => robot.hideBalloon(), 2000)
-          return
-        }
-        chatModeOn = true
-        robot.ui.closeDrawer()
-        void runChatLoop()
-      },
+      callback: toggleChatMode,
     })
+    // A tap on the face toggles the same mode, so the drawer does not
+    // have to be opened first.
+    setFaceTouchHandler(toggleChatMode)
   }
   if (config.sannyAudioProbe) {
     let busy = false
