@@ -4,6 +4,7 @@ import { onContextCreated as upstreamOnContextCreated } from 'app-default-behavi
 import config from 'mc/config'
 import Timer from 'timer'
 import Headers from 'headers'
+import Resource from 'Resource'
 import type HTTPClient from 'embedded:network/http/client'
 import type { HTTPClientProvider } from 'embedded:network/http/client'
 import runAudioProbe from 'sanny/audio-probe'
@@ -41,6 +42,59 @@ const CHAT_SILENCE_TO_OFF = 2
 const CHAT_MOUTH_WINDOW_MS = 100
 const CHAT_SPEECH_LEVEL = 0.08
 const CHAT_MAX_FAILURES = 2
+
+// ---- sanny offline phrases: fixed lines spoken with no PC ----
+// Each entry is a WAV resource (11025 Hz mono 16-bit, see
+// phrases/README.md) played through robot.playAudio, the same path
+// the conversation reply uses. The device plays 24 kHz fast
+// (chipmunk), so phrase WAVs MUST be 11025 Hz. The files now in
+// phrases/ are sine-tone placeholders; real VOICEVOX recordings
+// (outputSamplingRate 11025) replace them when the PC is on.
+const SANNY_PHRASES: { file: string; text: string }[] = [
+  { file: 'hello.wav', text: 'こんにちは！スタックチャンだよ' },
+  { file: 'morning.wav', text: 'おはよう！' },
+  { file: 'genki.wav', text: '元気？' },
+  { file: 'onaka.wav', text: 'おなかすいたなぁ' },
+  { file: 'tenki.wav', text: '今日もいい天気だね' },
+  { file: 'asobo.wav', text: 'あそぼ！' },
+  { file: 'nemui.wav', text: 'ねむい…' },
+  { file: 'ganbatte.wav', text: 'がんばってね' },
+]
+
+// ---- sanny melodies: short tunes on robot.tone() ----
+// Note frequencies in Hz (C major, A4 = 440). A tune is a list of
+// [frequency, milliseconds]; the player adds a short gap between
+// notes. robot.tone() renders at 24000 Hz, which the device plays
+// a little sharp (same quirk as the 24 kHz chipmunk reply), so
+// these are beeps rather than concert pitch.
+const NOTE = {
+  C4: 262, D4: 294, E4: 330, F4: 349, G4: 392, A4: 440, B4: 494,
+  C5: 523, D5: 587, E5: 659, F5: 698, G5: 784,
+} as const
+type MelodyNote = [number, number]
+const SANNY_MELODIES: MelodyNote[][] = [
+  // きらきら星 (first two lines)
+  [
+    [NOTE.C4, 300], [NOTE.C4, 300], [NOTE.G4, 300], [NOTE.G4, 300],
+    [NOTE.A4, 300], [NOTE.A4, 300], [NOTE.G4, 600],
+    [NOTE.F4, 300], [NOTE.F4, 300], [NOTE.E4, 300], [NOTE.E4, 300],
+    [NOTE.D4, 300], [NOTE.D4, 300], [NOTE.C4, 600],
+  ],
+  // かえるの合唱 (two rounds)
+  [
+    [NOTE.C4, 300], [NOTE.D4, 300], [NOTE.E4, 300], [NOTE.F4, 300],
+    [NOTE.E4, 300], [NOTE.D4, 300], [NOTE.C4, 600],
+    [NOTE.C4, 300], [NOTE.D4, 300], [NOTE.E4, 300], [NOTE.F4, 300],
+    [NOTE.E4, 300], [NOTE.D4, 300], [NOTE.C4, 600],
+  ],
+  // アルペジオ (original)
+  [
+    [NOTE.C4, 250], [NOTE.E4, 250], [NOTE.G4, 250], [NOTE.C5, 250],
+    [NOTE.E5, 250], [NOTE.G5, 250], [NOTE.E5, 250], [NOTE.C5, 250],
+    [NOTE.G4, 250], [NOTE.E4, 250], [NOTE.C4, 600],
+  ],
+]
+const MELODY_NOTE_GAP_MS = 50
 
 type ChatResult = {
   status: number
@@ -342,6 +396,135 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     // A tap on the face toggles the same mode, so the drawer does not
     // have to be opened first.
     setFaceTouchHandler(toggleChatMode)
+
+    // ---- sanny offline fun: phrases, melodies, shake (no PC) ----
+    // These run on the device alone. They never touch the chat server,
+    // and they stay quiet while conversation mode is listening so the
+    // shared I2S bus is never fought over.
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        Timer.set(resolve, ms)
+      })
+    // Play a WAV with RMS-driven mouth animation, the same shape as
+    // the conversation reply path.
+    const playWavWithMouth = async (wav: ArrayBuffer): Promise<void> => {
+      const levels = mouthLevelsForWav(wav)
+      let step = 0
+      let shown = -1
+      let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
+      if (levels && levels.length > 0) {
+        mouthTimer = Timer.repeat(() => {
+          if (step >= levels.length) return
+          const v = levels[step++]
+          if (v !== shown) {
+            shown = v
+            robot.face.setMouthOpen(v)
+          }
+        }, CHAT_MOUTH_WINDOW_MS)
+      }
+      try {
+        await robot.playAudio(wav)
+      } finally {
+        if (mouthTimer) Timer.clear(mouthTimer)
+        robot.face.setMouthOpen(0)
+      }
+    }
+    // Load one phrase WAV resource. A missing file is skipped
+    // silently (a placeholder not yet replaced, or a typo in the
+    // list) instead of crashing the behavior.
+    const loadPhraseWav = (file: string): ArrayBuffer | null => {
+      try {
+        const resource = new Resource(file) as unknown as ArrayBuffer
+        if (resource.byteLength <= 44) return null
+        // Copy into a plain ArrayBuffer so playAudio always gets a
+        // normal buffer, whatever Resource returns.
+        return new Uint8Array(resource).slice().buffer
+      } catch {
+        return null
+      }
+    }
+    let phraseBusy = false
+    const playRandomPhrase = async (): Promise<boolean> => {
+      if (phraseBusy || chatModeOn) return false
+      phraseBusy = true
+      try {
+        const phrase = SANNY_PHRASES[Math.floor(Math.random() * SANNY_PHRASES.length)]
+        const wav = loadPhraseWav(phrase.file)
+        if (!wav) return false
+        robot.ui.closeDrawer()
+        robot.showBalloon(phrase.text)
+        await playWavWithMouth(wav)
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return true
+      } catch (error) {
+        trace(`[SannyChatty] error ${String(error)}\n`)
+        return false
+      } finally {
+        phraseBusy = false
+      }
+    }
+    robot.drawer.addDrawerButton({
+      key: 'sannyChatty',
+      label: 'おしゃべり',
+      icon: 'volume',
+      callback: () => {
+        void playRandomPhrase()
+      },
+    })
+    // Melodies: one random tune on robot.tone(), note by note.
+    let melodyBusy = false
+    const playRandomMelody = async (): Promise<void> => {
+      if (melodyBusy || chatModeOn) return
+      melodyBusy = true
+      try {
+        const tune = SANNY_MELODIES[Math.floor(Math.random() * SANNY_MELODIES.length)]
+        robot.ui.closeDrawer()
+        robot.showBalloon('♪')
+        for (const [hz, ms] of tune) {
+          await robot.tone(hz, ms)
+          await sleep(MELODY_NOTE_GAP_MS)
+        }
+        Timer.set(() => robot.hideBalloon(), 1000)
+      } catch (error) {
+        trace(`[SannyMelody] error ${String(error)}\n`)
+      } finally {
+        melodyBusy = false
+      }
+    }
+    robot.drawer.addDrawerButton({
+      key: 'sannyMelody',
+      label: 'メロディ',
+      icon: 'play',
+      callback: () => {
+        void playRandomMelody()
+      },
+    })
+    // Shake: the upstream behavior already starts robot.imu and maps
+    // a shake to a surprised (HOT) face, so chain onto its handler
+    // instead of replacing it. The sanny part only adds the sound:
+    // a random phrase, or a short tone blip when no phrase loads.
+    // The MotionRecognizer's own refractory period plus the busy
+    // flags keep one shake to one reaction.
+    if (robot.imu != null) {
+      const upstreamImuHandler = robot.imu.onEvent
+      robot.imu.onEvent = (event) => {
+        upstreamImuHandler?.(event)
+        if (event.motion !== 'shake') return
+        void (async () => {
+          if (chatModeOn || phraseBusy || melodyBusy) return
+          const said = await playRandomPhrase()
+          if (!said) {
+            try {
+              await robot.tone(880, 120)
+              await sleep(60)
+              await robot.tone(1320, 120)
+            } catch (error) {
+              trace(`[SannyShake] error ${String(error)}\n`)
+            }
+          }
+        })()
+      }
+    }
   }
   if (config.sannyAudioProbe) {
     let busy = false

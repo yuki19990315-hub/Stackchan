@@ -67,6 +67,9 @@
       "../platforms/sanny/keyboard/assets/sanny-horz-7pt-28w",
       "../platforms/sanny/keyboard/assets/sanny-horz-7pt-30w",
       "../platforms/sanny/keyboard/assets/sanny-horz-7pt-32w"
+    ],
+    "*": [
+      "../platforms/sanny/phrases/*.wav"
     ]
   }
 }
