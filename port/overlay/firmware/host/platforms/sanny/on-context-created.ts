@@ -36,11 +36,11 @@ declare const device: {
 const CHAT_SERVER_HOST = '192.168.0.81'
 const CHAT_SERVER_PORT = 50022
 const CHAT_CHUNK_MS = 1000
-const CHAT_MAX_CHUNKS = 15
+const CHAT_MAX_CHUNKS = 8
 const CHAT_SILENCE_TO_SEND = 1
 const CHAT_SILENCE_TO_OFF = 2
 const CHAT_MOUTH_WINDOW_MS = 100
-const CHAT_SPEECH_LEVEL = 0.08
+const CHAT_SPEECH_LEVEL = 0.12
 const CHAT_MAX_FAILURES = 2
 
 // ---- sanny offline phrases: fixed lines spoken with no PC ----
