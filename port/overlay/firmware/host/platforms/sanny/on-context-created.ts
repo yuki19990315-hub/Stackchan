@@ -310,7 +310,42 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
   if (config.sannyAudioDisabled) {
     for (const key of ['speakStackchan', 'playTone', 'recordPlayback']) robot.drawer.removeDrawerButton(key)
   }
+  // ---- sanny manner mode (マナーモード): silent mode ----
+  // A drawer toggle (added below, next to the other mode toggles).
+  // When ON, every audio output is suppressed but the visual side
+  // still works: balloons show what would have been said or played,
+  // the face keeps moving, and listening/recording still runs.
+  // In-memory only — a reboot turns it off again. Declared here,
+  // at function scope, so both the audio block and the audio-probe
+  // block below can read it.
+  let mannerModeOn = false
   if (!config.sannyAudioDisabled) {
+    // TTS (robot.audio.say) is the one audio path the overlay does
+    // not call itself: upstream's "Speak" drawer button calls it.
+    // Wrap it once so manner mode silences TTS too, whatever calls
+    // it. In manner mode the text goes to a balloon instead, and the
+    // { success: false, reason } shape is the same one say()
+    // returns when audio is busy, so upstream just traces it.
+    // sing() is the same engine (a song is audio too), so it gets
+    // the same treatment; nothing calls it today.
+    const audioSay = robot.audio.say.bind(robot.audio)
+    robot.audio.say = async (text: string, volume?: number) => {
+      if (mannerModeOn) {
+        robot.showBalloon(text)
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return { success: false, reason: 'manner mode' }
+      }
+      return audioSay(text, volume)
+    }
+    const audioSing = robot.audio.sing.bind(robot.audio)
+    robot.audio.sing = async (koe: string, volume?: number) => {
+      if (mannerModeOn) {
+        robot.showBalloon('♪')
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return { success: false, reason: 'manner mode' }
+      }
+      return audioSing(koe, volume)
+    }
     // Prime both audio paths once shortly after boot. The first recording
     // after power-on used to come back with a harsh burst: the output path
     // (shared I2S clocks / amplifier) only settles after it has run once,
@@ -320,7 +355,9 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     Timer.set(() => {
       void (async () => {
         try {
-          await robot.tone(880, 60, 0)
+          // Manner mode: skip the beep; the throwaway recording
+          // still runs (silent input, fixes the first-record noise).
+          if (!mannerModeOn) await robot.tone(880, 60, 0)
           await robot.record(250)
           trace('[SannyAudioPrime] done\n')
         } catch (error) {
@@ -342,6 +379,11 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     // Play a WAV with RMS-driven mouth animation, the same shape as
     // the conversation reply path.
     const playWavWithMouth = async (wav: ArrayBuffer): Promise<void> => {
+      // Manner mode: no sound, and no mouth animation for a sound
+      // that is not played. The caller still shows the balloon, so
+      // the user sees what would have been said or sung. This one
+      // gate covers phrases, offline responses, and melodies.
+      if (mannerModeOn) return
       const levels = mouthLevelsForWav(wav)
       let step = 0
       let shown = -1
@@ -530,25 +572,30 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
             continue
           }
           robot.showBalloon(result.reply || '…')
-          const replyLevels = mouthLevelsForWav(result.body)
-          let step = 0
-          let shown = -1
-          let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
-          if (replyLevels && replyLevels.length > 0) {
-            mouthTimer = Timer.repeat(() => {
-              if (step >= replyLevels.length) return
-              const v = replyLevels[step++]
-              if (v !== shown) {
-                shown = v
-                robot.face.setMouthOpen(v)
-              }
-            }, CHAT_MOUTH_WINDOW_MS)
-          }
-          try {
-            await robot.playAudio(result.body)
-          } finally {
-            if (mouthTimer) Timer.clear(mouthTimer)
-            robot.face.setMouthOpen(0)
+          // Manner mode: the reply shows in the balloon only — no
+          // audio and no mouth animation — then the loop listens
+          // again below.
+          if (!mannerModeOn) {
+            const replyLevels = mouthLevelsForWav(result.body)
+            let step = 0
+            let shown = -1
+            let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
+            if (replyLevels && replyLevels.length > 0) {
+              mouthTimer = Timer.repeat(() => {
+                if (step >= replyLevels.length) return
+                const v = replyLevels[step++]
+                if (v !== shown) {
+                  shown = v
+                  robot.face.setMouthOpen(v)
+                }
+              }, CHAT_MOUTH_WINDOW_MS)
+            }
+            try {
+              await robot.playAudio(result.body)
+            } finally {
+              if (mouthTimer) Timer.clear(mouthTimer)
+              robot.face.setMouthOpen(0)
+            }
           }
         }
       } finally {
@@ -752,6 +799,22 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       icon: 'microphone',
       callback: toggleOfflineChatMode,
     })
+    // Manner mode (マナーモード): a silent mode. ON suppresses every
+    // audio output (TTS, phrases, melodies, replies, beeps) while the
+    // visual side keeps working (balloons, face, listening). The
+    // audio paths themselves check mannerModeOn; this button only
+    // flips the flag. In-memory only — a reboot turns it off again.
+    const toggleMannerMode = () => {
+      mannerModeOn = !mannerModeOn
+      robot.ui.closeDrawer()
+      robot.showBalloon(mannerModeOn ? 'マナーモードON' : 'マナーモードOFF')
+      Timer.set(() => robot.hideBalloon(), 2000)
+    }
+    robot.drawer.addDrawerButton({
+      key: 'sannyMannerMode',
+      label: 'マナーモード',
+      callback: toggleMannerMode,
+    })
     // Shake: the upstream behavior already starts robot.imu and maps
     // a shake to a surprised (HOT) face, so chain onto its handler
     // instead of replacing it. The sanny part only adds the sound:
@@ -766,7 +829,10 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         void (async () => {
           if (chatModeOn || offlineChatModeOn || phraseBusy || melodyBusy) return
           const said = await playRandomPhrase()
-          if (!said) {
+          // Manner mode: no fallback beeps either (the phrase
+          // balloon already showed, or the load failed and the
+          // balloon says so).
+          if (!said && !mannerModeOn) {
             try {
               await robot.tone(880, 120)
               await sleep(60)
@@ -785,6 +851,14 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     let dismissMeter: (() => void) | undefined
     const probe = (level: number) => {
       if (busy) return
+      // Manner mode: the probe plays test tones by design, so it
+      // does not run while silent; the button says so instead.
+      if (mannerModeOn) {
+        robot.ui.closeDrawer()
+        robot.showBalloon('マナーモード中')
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return
+      }
       dismissMeter?.()
       busy = true
       robot.ui.closeDrawer()
