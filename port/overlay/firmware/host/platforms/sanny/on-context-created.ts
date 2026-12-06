@@ -403,7 +403,7 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     // shared I2S bus is never fought over.
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => {
-        Timer.set(resolve, ms)
+        Timer.set(() => resolve(), ms)
       })
     // Play a WAV with RMS-driven mouth animation, the same shape as
     // the conversation reply path.
