@@ -21,9 +21,13 @@ WAVファイル置き場。`on-context-created.ts` の `SANNY_PHRASES` が
 2. 出てきた WAV が 11025 Hz / モノラル / 16-bit であることを確認する。
 3. 同じファイル名でここに上書きする (例: `hello.wav`)。
 4. 新しいセリフを増やすときは、ファイルを足して
-   `on-context-created.ts` の `SANNY_PHRASES` に1行足す。
-   マニフェストは `phrases/*.wav` を glob で拾うので、
-   マニフェストの変更は要らない。
+   `on-context-created.ts` の `SANNY_PHRASES` に1行足し、
+   マニフェスト `manifest_sanny.json` の `data` にも1行足す
+   (拡張子なしで書くこと。`data` はファイルをそのまま埋め込む)。
+   `resources` には置かないこと。`resources` に置くと WAV が
+   .maud (IMA ADPCM) に変換されてしまい、`hello.wav` という
+   リソースは存在しなくなり、読み込みに失敗する (build28で実機
+   確認済みの不具合)。
 5. PCで `npm run build:sanny` して書き込む。
 
 ## 仕様

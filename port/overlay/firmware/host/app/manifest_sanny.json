@@ -67,9 +67,32 @@
       "../platforms/sanny/keyboard/assets/sanny-horz-7pt-28w",
       "../platforms/sanny/keyboard/assets/sanny-horz-7pt-30w",
       "../platforms/sanny/keyboard/assets/sanny-horz-7pt-32w"
-    ],
+    ]
+  },
+  "data": {
     "*": [
-      "../platforms/sanny/phrases/*.wav"
+      "../platforms/sanny/phrases/hello",
+      "../platforms/sanny/phrases/morning",
+      "../platforms/sanny/phrases/genki",
+      "../platforms/sanny/phrases/onaka",
+      "../platforms/sanny/phrases/tenki",
+      "../platforms/sanny/phrases/asobo",
+      "../platforms/sanny/phrases/nemui",
+      "../platforms/sanny/phrases/ganbatte",
+      "../platforms/sanny/responses/sounanda",
+      "../platforms/sanny/responses/hee",
+      "../platforms/sanny/responses/wakaru",
+      "../platforms/sanny/responses/sorede",
+      "../platforms/sanny/responses/unun",
+      "../platforms/sanny/responses/sugoi",
+      "../platforms/sanny/responses/honto",
+      "../platforms/sanny/responses/naruhodo",
+      "../platforms/sanny/responses/ahaha",
+      "../platforms/sanny/responses/fuun",
+      "../platforms/sanny/melodies/twinkle",
+      "../platforms/sanny/melodies/frog",
+      "../platforms/sanny/melodies/arpeggio",
+      "../platforms/sanny/melodies/akata"
     ]
   }
 }

@@ -67,34 +67,108 @@ const SANNY_PHRASES: { file: string; text: string }[] = [
 // notes. robot.tone() renders at 24000 Hz, which the device plays
 // a little sharp (same quirk as the 24 kHz chipmunk reply), so
 // these are beeps rather than concert pitch.
-const NOTE = {
-  C4: 262, D4: 294, E4: 330, F4: 349, G4: 392, A4: 440, B4: 494,
-  C5: 523, D5: 587, E5: 659, F5: 698, G5: 784,
-} as const
-type MelodyNote = [number, number]
-const SANNY_MELODIES: MelodyNote[][] = [
-  // きらきら星 (first two lines)
-  [
-    [NOTE.C4, 300], [NOTE.C4, 300], [NOTE.G4, 300], [NOTE.G4, 300],
-    [NOTE.A4, 300], [NOTE.A4, 300], [NOTE.G4, 600],
-    [NOTE.F4, 300], [NOTE.F4, 300], [NOTE.E4, 300], [NOTE.E4, 300],
-    [NOTE.D4, 300], [NOTE.D4, 300], [NOTE.C4, 600],
-  ],
-  // かえるの合唱 (two rounds)
-  [
-    [NOTE.C4, 300], [NOTE.D4, 300], [NOTE.E4, 300], [NOTE.F4, 300],
-    [NOTE.E4, 300], [NOTE.D4, 300], [NOTE.C4, 600],
-    [NOTE.C4, 300], [NOTE.D4, 300], [NOTE.E4, 300], [NOTE.F4, 300],
-    [NOTE.E4, 300], [NOTE.D4, 300], [NOTE.C4, 600],
-  ],
-  // アルペジオ (original)
-  [
-    [NOTE.C4, 250], [NOTE.E4, 250], [NOTE.G4, 250], [NOTE.C5, 250],
-    [NOTE.E5, 250], [NOTE.G5, 250], [NOTE.E5, 250], [NOTE.C5, 250],
-    [NOTE.G4, 250], [NOTE.E4, 250], [NOTE.C4, 600],
-  ],
+// ---- sanny melodies: short tunes as 11025 Hz WAVs ----
+// Melodies are WAVs (see melodies/README.md), played through
+// playAudio like the phrases. robot.tone() is NOT used for tunes:
+// it renders at 24000 Hz, which the device plays fast and sharp,
+// so a tone() melody sounds garbled (confirmed on the real device).
+// A single beep is fine, but a tune needs the right speed, so it
+// is a WAV. The note lists live in melodies/generate-melodies.mjs;
+// the Akata melody there is approximate (user approved).
+const SANNY_MELODIES: { file: string; text: string }[] = [
+  { file: 'twinkle.wav', text: 'きらきら星' },
+  { file: 'frog.wav', text: 'かえるの合唱' },
+  { file: 'arpeggio.wav', text: 'アルペジオ' },
+  { file: 'akata.wav', text: '赤田首里御殿' },
 ]
-const MELODY_NOTE_GAP_MS = 50
+
+// ---- sanny offline conversation: response phrases ----
+// Short conversational acknowledgments for the offline conversation
+// mode (ギリギリ会話). Unlike SANNY_PHRASES (greetings), these are
+// replies: the device hears the user speak and answers with one of
+// these at random. Same format (11025 Hz mono 16-bit WAV in
+// responses/, see responses/README.md); the files there now are
+// sine-tone placeholders, real VOICEVOX recordings replace them.
+const SANNY_RESPONSES: { file: string; text: string }[] = [
+  { file: 'sounanda.wav', text: 'そうなんだ！' },
+  { file: 'hee.wav', text: 'へぇ〜' },
+  { file: 'wakaru.wav', text: 'わかる！' },
+  { file: 'sorede.wav', text: 'それで？' },
+  { file: 'unun.wav', text: 'うんうん' },
+  { file: 'sugoi.wav', text: 'すごいね' },
+  { file: 'honto.wav', text: 'ほんと？' },
+  { file: 'naruhodo.wav', text: 'なるほど〜' },
+  { file: 'ahaha.wav', text: 'あはは' },
+  { file: 'fuun.wav', text: 'ふーん' },
+]
+
+// A request to sing, from the Whisper transcript of what the user
+// said (X-Transcript header). "うた" is deliberately broad — it also
+// matches うたたね and the like — so a song plays whenever the word
+// for song shows up.
+function isSingRequest(text: string): boolean {
+  return text.includes('歌って') || text.includes('うたって') || text.includes('うた')
+}
+
+// ---- sanny offline clap trigger: two sharp claps -> a song ----
+// A clap is a very short, very loud transient: a few 10 ms slices at
+// near full scale, with quiet around it. Sustained speech stays loud
+// for much longer, so it does not look like a clap. The peak
+// threshold is deliberately high so ordinary speech does not
+// false-trigger: speech peaks near the mic are typically a few
+// thousand, while a hand clap at ~30 cm peaks near full scale.
+// Returns the offset (ms) of each clap inside the WAV.
+const CLAP_PEAK = 16000
+const CLAP_SLICE_MS = 10
+const CLAP_MAX_DURATION_MS = 30
+const CLAP_MIN_GAP_MS = 50
+const CLAP_MAX_GAP_MS = 500
+
+function clapEventsInWav(wav: ArrayBuffer): number[] {
+  try {
+    if (wav.byteLength <= 44) return []
+    const view = new DataView(wav)
+    const channels = view.getUint16(22, true)
+    const sampleRate = view.getUint32(24, true)
+    const bits = view.getUint16(34, true)
+    if (bits !== 16 || channels !== 1 || sampleRate < 8000 || sampleRate > 48000) return []
+    const pcm = new Int16Array(wav, 44, (wav.byteLength - 44) >> 1)
+    const sliceSamples = Math.max(1, Math.floor((sampleRate * CLAP_SLICE_MS) / 1000))
+    const sliceCount = Math.floor(pcm.length / sliceSamples)
+    // Peak of each 10 ms slice.
+    const peaks: number[] = []
+    for (let s = 0; s < sliceCount; s++) {
+      let peak = 0
+      const start = s * sliceSamples
+      for (let i = start; i < start + sliceSamples; i++) {
+        const v = pcm[i]
+        const mag = v < 0 ? -v : v
+        if (mag > peak) peak = mag
+      }
+      peaks.push(peak)
+    }
+    // A clap is a short run of loud slices (at most 30 ms). Longer
+    // loud runs are sustained speech, not a clap.
+    const events: number[] = []
+    let s = 0
+    while (s < sliceCount) {
+      if (peaks[s] < CLAP_PEAK) {
+        s++
+        continue
+      }
+      let end = s
+      while (end + 1 < sliceCount && peaks[end + 1] >= CLAP_PEAK) end++
+      const durationMs = (end - s + 1) * CLAP_SLICE_MS
+      if (durationMs <= CLAP_MAX_DURATION_MS) {
+        events.push(s * CLAP_SLICE_MS)
+      }
+      s = end + 1
+    }
+    return events
+  } catch {
+    return []
+  }
+}
 
 type ChatResult = {
   status: number
@@ -254,11 +328,97 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         }
       })()
     }, 1500)
+    // Shared helpers and mode flags, declared before the conversation
+    // loop so the loop can use them (a sing request plays a melody)
+    // without forward references.
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        Timer.set(() => resolve(), ms)
+      })
+    let chatModeOn = false
+    let offlineChatModeOn = false
+    let phraseBusy = false
+    let melodyBusy = false
+    // Play a WAV with RMS-driven mouth animation, the same shape as
+    // the conversation reply path.
+    const playWavWithMouth = async (wav: ArrayBuffer): Promise<void> => {
+      const levels = mouthLevelsForWav(wav)
+      let step = 0
+      let shown = -1
+      let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
+      if (levels && levels.length > 0) {
+        mouthTimer = Timer.repeat(() => {
+          if (step >= levels.length) return
+          const v = levels[step++]
+          if (v !== shown) {
+            shown = v
+            robot.face.setMouthOpen(v)
+          }
+        }, CHAT_MOUTH_WINDOW_MS)
+      }
+      try {
+        await robot.playAudio(wav)
+      } finally {
+        if (mouthTimer) Timer.clear(mouthTimer)
+        robot.face.setMouthOpen(0)
+      }
+    }
+    // Load one WAV resource (a phrase, a response, or a melody).
+    // The WAVs are declared under "data" in manifest_sanny.json,
+    // NOT under "resources": resources converts WAV to .maud
+    // (IMA ADPCM), so the resource would be named hello.maud and
+    // the bytes would not be a WAV at all. "data" embeds the file
+    // verbatim, so new Resource('hello.wav') returns the raw WAV.
+    // A missing file is skipped silently (a placeholder not yet
+    // replaced, or a typo in the list) instead of crashing.
+    const loadWavResource = (file: string): ArrayBuffer | null => {
+      try {
+        const resource = new Resource(file) as unknown as ArrayBuffer
+        if (resource.byteLength <= 44) return null
+        // Copy into a plain ArrayBuffer so playAudio always gets a
+        // normal buffer, whatever Resource returns.
+        return new Uint8Array(resource).slice().buffer
+      } catch {
+        return null
+      }
+    }
+    // Play a random WAV from a list with mouth animation. Caller
+    // owns the mode/busy guards; this only loads and plays. A load
+    // failure shows a balloon instead of failing silently, so a
+    // broken resource is visible instead of nothing happening.
+    const playRandomWavFromList = async (
+      list: { file: string; text: string }[],
+    ): Promise<boolean> => {
+      const entry = list[Math.floor(Math.random() * list.length)]
+      const wav = loadWavResource(entry.file)
+      if (!wav) {
+        robot.showBalloon('読み込み失敗')
+        return false
+      }
+      robot.showBalloon(entry.text)
+      await playWavWithMouth(wav)
+      Timer.set(() => robot.hideBalloon(), 2000)
+      return true
+    }
+    // Play a random melody WAV with mouth animation (it looks like
+    // singing). Caller owns the busy flag; prefix is the balloon
+    // lead-in ('♪' or '歌うよ〜').
+    const playRandomMelodyWav = async (prefix: string): Promise<boolean> => {
+      const entry = SANNY_MELODIES[Math.floor(Math.random() * SANNY_MELODIES.length)]
+      const wav = loadWavResource(entry.file)
+      if (!wav) {
+        robot.showBalloon('読み込み失敗')
+        return false
+      }
+      robot.showBalloon(`${prefix} ${entry.text}`)
+      await playWavWithMouth(wav)
+      Timer.set(() => robot.hideBalloon(), 1000)
+      return true
+    }
     // Conversation mode (B route): the drawer button toggles a loop.
     // ON: listen -> send speech -> play the reply -> listen again.
     // OFF: the loop stops after the step it is in; a reply that is
     // already playing is allowed to finish.
-    let chatModeOn = false
     let chatLoopRunning = false
     const runChatLoop = async () => {
       if (chatLoopRunning) return
@@ -349,6 +509,26 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
             continue
           }
           failures = 0
+          // "Sing": if the user asked for a song, play a random
+          // melody instead of the LLM reply. The transcript is the
+          // Whisper text from the X-Transcript header. The melody
+          // plays here, inside conversation mode, so it takes the
+          // melodyBusy flag itself; the drawer melody button refuses
+          // to run while conversation mode is on, so nothing else
+          // can be playing. Listen again afterwards.
+          if (isSingRequest(result.transcript)) {
+            if (!melodyBusy) {
+              melodyBusy = true
+              try {
+                await playRandomMelodyWav('歌うよ〜')
+              } catch (error) {
+                trace(`[SannySing] error ${String(error)}\n`)
+              } finally {
+                melodyBusy = false
+              }
+            }
+            continue
+          }
           robot.showBalloon(result.reply || '…')
           const replyLevels = mouthLevelsForWav(result.body)
           let step = 0
@@ -376,6 +556,12 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       }
     }
     const toggleChatMode = () => {
+      if (offlineChatModeOn) {
+        robot.ui.closeDrawer()
+        robot.showBalloon('オフライン会話がONだよ')
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return
+      }
       if (chatModeOn) {
         chatModeOn = false
         robot.ui.closeDrawer()
@@ -399,63 +585,17 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
 
     // ---- sanny offline fun: phrases, melodies, shake (no PC) ----
     // These run on the device alone. They never touch the chat server,
-    // and they stay quiet while conversation mode is listening so the
-    // shared I2S bus is never fought over.
-    const sleep = (ms: number) =>
-      new Promise<void>((resolve) => {
-        Timer.set(() => resolve(), ms)
-      })
-    // Play a WAV with RMS-driven mouth animation, the same shape as
-    // the conversation reply path.
-    const playWavWithMouth = async (wav: ArrayBuffer): Promise<void> => {
-      const levels = mouthLevelsForWav(wav)
-      let step = 0
-      let shown = -1
-      let mouthTimer: ReturnType<typeof Timer.repeat> | undefined
-      if (levels && levels.length > 0) {
-        mouthTimer = Timer.repeat(() => {
-          if (step >= levels.length) return
-          const v = levels[step++]
-          if (v !== shown) {
-            shown = v
-            robot.face.setMouthOpen(v)
-          }
-        }, CHAT_MOUTH_WINDOW_MS)
-      }
-      try {
-        await robot.playAudio(wav)
-      } finally {
-        if (mouthTimer) Timer.clear(mouthTimer)
-        robot.face.setMouthOpen(0)
-      }
-    }
-    // Load one phrase WAV resource. A missing file is skipped
-    // silently (a placeholder not yet replaced, or a typo in the
-    // list) instead of crashing the behavior.
-    const loadPhraseWav = (file: string): ArrayBuffer | null => {
-      try {
-        const resource = new Resource(file) as unknown as ArrayBuffer
-        if (resource.byteLength <= 44) return null
-        // Copy into a plain ArrayBuffer so playAudio always gets a
-        // normal buffer, whatever Resource returns.
-        return new Uint8Array(resource).slice().buffer
-      } catch {
-        return null
-      }
-    }
-    let phraseBusy = false
+    // and they stay quiet while conversation mode (PC or offline) is
+    // listening so the shared I2S bus is never fought over. The WAV
+    // helpers (playWavWithMouth, loadWavResource,
+    // playRandomWavFromList, playRandomMelodyWav) are shared with the
+    // chat loop and live above it.
     const playRandomPhrase = async (): Promise<boolean> => {
-      if (phraseBusy || chatModeOn) return false
+      if (phraseBusy || chatModeOn || offlineChatModeOn) return false
       phraseBusy = true
       try {
-        const phrase = SANNY_PHRASES[Math.floor(Math.random() * SANNY_PHRASES.length)]
-        const wav = loadPhraseWav(phrase.file)
-        if (!wav) return false
         robot.ui.closeDrawer()
-        robot.showBalloon(phrase.text)
-        await playWavWithMouth(wav)
-        Timer.set(() => robot.hideBalloon(), 2000)
-        return true
+        return await playRandomWavFromList(SANNY_PHRASES)
       } catch (error) {
         trace(`[SannyChatty] error ${String(error)}\n`)
         return false
@@ -471,20 +611,13 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         void playRandomPhrase()
       },
     })
-    // Melodies: one random tune on robot.tone(), note by note.
-    let melodyBusy = false
+    // Melodies: one random tune as a WAV (see melodies/README.md).
     const playRandomMelody = async (): Promise<void> => {
-      if (melodyBusy || chatModeOn) return
+      if (melodyBusy || chatModeOn || offlineChatModeOn) return
       melodyBusy = true
       try {
-        const tune = SANNY_MELODIES[Math.floor(Math.random() * SANNY_MELODIES.length)]
         robot.ui.closeDrawer()
-        robot.showBalloon('♪')
-        for (const [hz, ms] of tune) {
-          await robot.tone(hz, ms)
-          await sleep(MELODY_NOTE_GAP_MS)
-        }
-        Timer.set(() => robot.hideBalloon(), 1000)
+        await playRandomMelodyWav('♪')
       } catch (error) {
         trace(`[SannyMelody] error ${String(error)}\n`)
       } finally {
@@ -499,6 +632,126 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         void playRandomMelody()
       },
     })
+    // Offline conversation mode (ギリギリ会話): no PC, no server,
+    // no understanding. The device listens in the same 1 s chunks
+    // as conversation mode; when the user speaks and then ~1 s of
+    // silence follows, it answers with a random response phrase
+    // (it does not know what was said — it only knows someone
+    // spoke). ~2 s of silence with no speech turns the mode off
+    // by itself. Two sharp claps in a row mean "sing": a random
+    // melody plays instead of a response phrase.
+    let offlineChatLoopRunning = false
+    const runOfflineChatLoop = async () => {
+      if (offlineChatLoopRunning) return
+      offlineChatLoopRunning = true
+      try {
+        while (offlineChatModeOn) {
+          robot.showBalloon('聞いてるよ…')
+          let heardSpeech = false
+          let silentChunks = 0
+          let recordedChunks = 0
+          let doubleClap = false
+          let lastClapAtMs: number | null = null
+          while (recordedChunks < CHAT_MAX_CHUNKS) {
+            let piece: ArrayBuffer
+            try {
+              piece = await robot.record(CHAT_CHUNK_MS)
+            } catch (error) {
+              trace(`[SannyOfflineChat] record error ${String(error)}\n`)
+              break
+            }
+            if (!offlineChatModeOn) break
+            const chunkStartMs = recordedChunks * CHAT_CHUNK_MS
+            recordedChunks += 1
+            // Claps first: they also read as speech, so check them
+            // before the speech test. Two claps within ~0.5 s pair
+            // up across chunk boundaries via the running clock.
+            for (const atMs of clapEventsInWav(piece)) {
+              const when = chunkStartMs + atMs
+              if (
+                lastClapAtMs !== null &&
+                when - lastClapAtMs >= CLAP_MIN_GAP_MS &&
+                when - lastClapAtMs <= CLAP_MAX_GAP_MS
+              ) {
+                doubleClap = true
+              }
+              lastClapAtMs = when
+            }
+            const pieceLevels = mouthLevelsForWav(piece)
+            const pieceHasSpeech = !!pieceLevels && pieceLevels.some(v => v >= CHAT_SPEECH_LEVEL)
+            if (pieceHasSpeech) {
+              heardSpeech = true
+              silentChunks = 0
+            } else if (heardSpeech) {
+              silentChunks += 1
+              if (silentChunks >= CHAT_SILENCE_TO_SEND) break
+            } else {
+              silentChunks += 1
+              if (silentChunks >= CHAT_SILENCE_TO_OFF) {
+                offlineChatModeOn = false
+                robot.showBalloon('オフライン会話OFF')
+                Timer.set(() => robot.hideBalloon(), 2000)
+                break
+              }
+            }
+          }
+          if (!offlineChatModeOn) break
+          if (!heardSpeech) continue
+          // Answer: a song on a double clap, otherwise a random
+          // response phrase. The loop itself owns the I2S bus while
+          // it is on, so it plays directly instead of going through
+          // the drawer-button guards. If a stray melody or phrase
+          // is still playing from before the mode was turned on,
+          // skip answering this round and listen again.
+          if (melodyBusy || phraseBusy) continue
+          if (doubleClap) {
+            melodyBusy = true
+            try {
+              await playRandomMelodyWav('歌うよ〜')
+            } catch (error) {
+              trace(`[SannyOfflineChat] sing error ${String(error)}\n`)
+            } finally {
+              melodyBusy = false
+            }
+          } else {
+            phraseBusy = true
+            try {
+              await playRandomWavFromList(SANNY_RESPONSES)
+            } catch (error) {
+              trace(`[SannyOfflineChat] error ${String(error)}\n`)
+            } finally {
+              phraseBusy = false
+            }
+          }
+        }
+      } finally {
+        offlineChatLoopRunning = false
+      }
+    }
+    const toggleOfflineChatMode = () => {
+      if (chatModeOn) {
+        robot.ui.closeDrawer()
+        robot.showBalloon('会話モードがONだよ')
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return
+      }
+      if (offlineChatModeOn) {
+        offlineChatModeOn = false
+        robot.ui.closeDrawer()
+        robot.showBalloon('オフライン会話OFF')
+        Timer.set(() => robot.hideBalloon(), 2000)
+        return
+      }
+      offlineChatModeOn = true
+      robot.ui.closeDrawer()
+      void runOfflineChatLoop()
+    }
+    robot.drawer.addDrawerButton({
+      key: 'sannyOfflineChat',
+      label: 'オフライン会話',
+      icon: 'microphone',
+      callback: toggleOfflineChatMode,
+    })
     // Shake: the upstream behavior already starts robot.imu and maps
     // a shake to a surprised (HOT) face, so chain onto its handler
     // instead of replacing it. The sanny part only adds the sound:
@@ -511,7 +764,7 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         upstreamImuHandler?.(event)
         if (event.motion !== 'shake') return
         void (async () => {
-          if (chatModeOn || phraseBusy || melodyBusy) return
+          if (chatModeOn || offlineChatModeOn || phraseBusy || melodyBusy) return
           const said = await playRandomPhrase()
           if (!said) {
             try {
