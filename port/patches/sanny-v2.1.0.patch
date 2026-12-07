@@ -181,7 +181,7 @@ index 4db19b7..0612a21 100644
      this.#previousAccelerationMagnitude = undefined
      this.#motionSampleCount = 0
 diff --git a/firmware/host/modules/input/imu.ts b/firmware/host/modules/input/imu.ts
-index f58cc97..d06fcea 100644
+index f58cc97..2ce86ee 100644
 --- a/firmware/host/modules/input/imu.ts
 +++ b/firmware/host/modules/input/imu.ts
 @@ -4,6 +4,7 @@ import {
@@ -192,7 +192,7 @@ index f58cc97..d06fcea 100644
  } from 'imu-motion'
  import { createIMUInputEvent, type IMUInputEvent } from 'input-event'
  import Time from 'time'
-@@ -21,6 +22,22 @@ type IMUDriver = {
+@@ -21,6 +22,25 @@ type IMUDriver = {
  
  type IMUConstructor = new (options: unknown) => IMUDriver
  
@@ -205,17 +205,20 @@ index f58cc97..d06fcea 100644
 +// in its capsule at rest; every sample is rotated by the shortest
 +// arc that takes this vector onto +Y before the recognizer sees
 +// it, making posture classification relative to the capsule rest
-+// pose. To re-measure: with the device sitting in the capsule at
-+// rest, average ~1 s of raw accelerometer samples (e.g. via a
-+// temporary trace of the driver samples in #sample) and paste the
-+// average here, in g — it is normalized in code, so it does not
-+// need to be exactly unit length.
-+const SANNY_REST_GRAVITY: IMUVector3 = { x: 0, y: 1, z: 0 }
++// pose. The value below was measured on the real device in the
++// capsule on 2026-12-07: the average of 53 [SannyIMUDiag] posture
++// traces taken over ~100 s at rest (51 of them identical). To
++// re-measure: with the device sitting in the capsule at rest,
++// average ~1 s of raw accelerometer samples (e.g. via a temporary
++// trace of the driver samples in #sample) and paste the average
++// here, in g — it is normalized in code, so it does not need to
++// be exactly unit length.
++const SANNY_REST_GRAVITY: IMUVector3 = { x: -0.80, y: 0.13, z: -0.46 }
 +
  export default class IMU {
    #driver: IMUDriver
    #timer: Timer | undefined
-@@ -28,6 +45,19 @@ export default class IMU {
+@@ -28,6 +48,19 @@ export default class IMU {
    #interval: number
    #lastSample: IMUSample = {}
    #sampleErrorReported = false
@@ -235,7 +238,7 @@ index f58cc97..d06fcea 100644
    onEvent?: (event: IMUInputEvent) => void
  
    constructor(IMUConstructor: IMUConstructor, options: IMUOptions = {}) {
-@@ -35,6 +65,43 @@ export default class IMU {
+@@ -35,6 +68,43 @@ export default class IMU {
      this.#driver = new IMUConstructor({})
      this.#interval = options.interval ?? 100
      this.#driver.configure?.({ order: 'zxy' })
@@ -279,7 +282,7 @@ index f58cc97..d06fcea 100644
    }
  
    #sample(): IMUSample {
-@@ -42,6 +109,36 @@ export default class IMU {
+@@ -42,6 +112,36 @@ export default class IMU {
      return copySample(this.#lastSample)
    }
  
@@ -316,7 +319,7 @@ index f58cc97..d06fcea 100644
    start(): void {
      if (this.#timer) return
      this.#timer = Timer.repeat(() => {
-@@ -59,7 +156,7 @@ export default class IMU {
+@@ -59,7 +159,7 @@ export default class IMU {
          }
          return
        }
@@ -325,7 +328,7 @@ index f58cc97..d06fcea 100644
        if (motion) this.onEvent?.(createIMUInputEvent(motion.type, ticks))
      }, this.#interval)
    }
-@@ -91,4 +188,4 @@ function errorMessage(error: unknown): string {
+@@ -91,4 +191,4 @@ function errorMessage(error: unknown): string {
    return String(error)
  }
  
