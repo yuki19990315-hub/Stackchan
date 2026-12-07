@@ -557,7 +557,7 @@ index 69f55b3..496ba58 100644
          points[i + 1] = py
          if (px !== previous[i] || py !== previous[i + 1]) changed = true
 diff --git a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
-index ae66f14..cecc3f4 100644
+index ae66f14..005e4ea 100644
 --- a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
 +++ b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
 @@ -1,6 +1,7 @@
@@ -569,7 +569,7 @@ index ae66f14..cecc3f4 100644
  import { JitomeGeometry, TOPOLOGY } from 'jitome-face/geometry'
  import { Container, type Container as PiuContainer, type Port as PiuPort, Port } from 'piu/MC'
  import type { Shape as PiuShape } from 'piu/shape'
-@@ -12,7 +13,24 @@ interface ReusableOutline extends Outline {
+@@ -12,7 +13,61 @@ interface ReusableOutline extends Outline {
  }
  
  const OUTLINE_PARTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8]
@@ -584,6 +584,43 @@ index ae66f14..cecc3f4 100644
 +// gaze to ±1, so the circle uses the full range.
 +const DIZZY_PERIOD_MS = 700
 +const DROOP_SPEED_PX_PER_MS = 0.008
++// Sanny port: spiral (dizzy) eyeballs, mirroring parts/eye on the
++// simple face: while the dizzy override is active, each eyeball's
++// fill is swapped for an Archimedean spiral that rotates with the
++// same phase (one revolution per DIZZY_PERIOD_MS, quantized to
++// SPIRAL_PHASE_STEPS steps per turn so the cached outlines stay
++// bounded). The base outline is generated around the origin at a
++// fixed radius, then cloned, scaled and translated onto the
++// eyeball every tick, in the same reusable-outline style as the
++// rest of this face.
++const SPIRAL_PHASE_STEPS = 24
++const SPIRAL_TURNS = 2
++const SPIRAL_SEGMENTS = 48
++const SPIRAL_BASE_RADIUS = 16
++const FULL_TURN = Math.PI * 2
++
++let spiralOutlineCache: Map<number, Outline> | null = null
++
++function getSpiralBaseOutline(step: number): Outline {
++  if (!spiralOutlineCache) spiralOutlineCache = new Map()
++  const cached = spiralOutlineCache.get(step)
++  if (cached) return cached
++  const phase = (step / SPIRAL_PHASE_STEPS) * FULL_TURN
++  const path = new Outline.CanvasPath()
++  for (let i = 0; i <= SPIRAL_SEGMENTS; i++) {
++    const t = i / SPIRAL_SEGMENTS
++    const angle = phase + t * SPIRAL_TURNS * FULL_TURN
++    const radius = t * SPIRAL_BASE_RADIUS
++    const x = radius * Math.cos(angle)
++    const y = radius * Math.sin(angle)
++    if (i === 0) path.moveTo(x, y)
++    else path.lineTo(x, y)
++  }
++  const outline = Outline.stroke(path, 4, Outline.LINECAP_ROUND)
++  spiralOutlineCache.set(step, outline)
++  return outline
++}
++
 +// Sanny port: on targets with a configured face width (round panel), the
 +// canvas and the mouth baseline follow the same centre scale the geometry
 +// applies, so the mouth pivots around its remapped position. Other targets
@@ -595,7 +632,7 @@ index ae66f14..cecc3f4 100644
  let reusableOutlineSupport: boolean | undefined
  
  /** Whether the active Moddable SDK can render the built-in Jitome face. */
-@@ -48,6 +66,12 @@ class JitomeBehavior extends Behavior {
+@@ -48,6 +103,14 @@ class JitomeBehavior extends Behavior {
    nextBlink = 2800
    blinkTime = -1
    lastTime = 0
@@ -605,10 +642,80 @@ index ae66f14..cecc3f4 100644
 +  touchTracking = false
 +  droopOffset = 0
 +  droopApplied = 0
++  spiralStep = -1
++  spiralOutlines: (ReusableOutline | null)[] = []
    onCreate(content: PiuContainer) {
      content.interval = 33
    }
-@@ -113,8 +137,8 @@ class JitomeBehavior extends Behavior {
+@@ -100,6 +163,67 @@ class JitomeBehavior extends Behavior {
+       outline.translate(0, -MOUTH_BASELINE).scale(1, scale)
+     }
+   }
++  // Sanny port: apply the dizzy spiral to the two eyeball shapes
++  // (OUTLINE_PARTS indices 0 and 4). While the step is active, the
++  // eyeball shape strokes the spiral instead of filling the base
++  // outline; the base outline itself keeps being maintained by
++  // transformOutline, so restoring the fill is a plain hand-back.
++  // The spiral is re-cloned and re-placed every render so its
++  // centre tracks the eyeball while the gaze circles.
++  private updateSpiral(step: number) {
++    if (step < 0) {
++      if (this.spiralStep < 0) return
++      this.spiralStep = -1
++      for (const index of [0, 4]) {
++        const shape = this.shapes[index]
++        shape.fillOutline = this.outlines[index]
++        shape.strokeOutline = undefined
++        this.invalidateEye(index)
++      }
++      return
++    }
++    this.spiralStep = step
++    const base = getSpiralBaseOutline(step)
++    for (const index of [0, 4]) {
++      const points = this.geometry.points[index]
++      let minX = Infinity,
++        minY = Infinity,
++        maxX = -Infinity,
++        maxY = -Infinity
++      for (let i = 0; i < points.length; i += 2) {
++        if (points[i] < minX) minX = points[i]
++        if (points[i] > maxX) maxX = points[i]
++        if (points[i + 1] < minY) minY = points[i + 1]
++        if (points[i + 1] > maxY) maxY = points[i + 1]
++      }
++      const radius = Math.max(4, Math.min(maxX - minX, maxY - minY) / 2 - 2)
++      const scale = radius / SPIRAL_BASE_RADIUS
++      let destination = this.spiralOutlines[index]
++      if (!destination) {
++        destination = base.clone() as ReusableOutline
++        this.spiralOutlines[index] = destination
++      } else {
++        const outline = base.clone(destination) as ReusableOutline
++        if (outline !== destination) throw new Error('JitomeFace requires Moddable SDK 9.5.0 or later')
++      }
++      destination.scale(scale, scale).translate((minX + maxX) / 2, (minY + maxY) / 2)
++      const shape = this.shapes[index]
++      shape.fillOutline = undefined
++      shape.strokeOutline = destination
++      this.invalidateEye(index)
++    }
++  }
++  private invalidateEye(id: number) {
++    if (!this.invalidator) return
++    const o = id * 4,
++      bounds = this.geometry.bounds
++    this.invalidator.invalidate(
++      bounds[o] - 2,
++      bounds[o + 1] - 2,
++      bounds[o + 2] - bounds[o] + 4,
++      bounds[o + 3] - bounds[o + 1] + 4,
++    )
++  }
+   attach(content: PiuContainer) {
+     this.geometry.update(1, 1, 0, 0, 0, 0, 0)
+     for (let id = 0; id < TOPOLOGY.length; id++) {
+@@ -113,8 +237,8 @@ class JitomeBehavior extends Behavior {
          shape = new Shape(null, {
            left: 0,
            top: lowerMouth ? MOUTH_BASELINE : 0,
@@ -619,7 +726,7 @@ index ae66f14..cecc3f4 100644
          }) as PiuShape
        this.outlines.push(outline)
        if (lowerMouth) this.transformOutline(index)
-@@ -122,7 +146,7 @@ class JitomeBehavior extends Behavior {
+@@ -122,7 +246,7 @@ class JitomeBehavior extends Behavior {
        this.shapes.push(shape)
        content.add(shape)
      }
@@ -628,7 +735,7 @@ index ae66f14..cecc3f4 100644
      content.add(this.invalidator)
      this.applySkin(content, updateFaceSkinPalette(null, this.desired))
    }
-@@ -165,6 +189,19 @@ class JitomeBehavior extends Behavior {
+@@ -165,6 +289,19 @@ class JitomeBehavior extends Behavior {
      const dt = Math.max(0, Math.min(100, content.time - this.lastTime))
      this.lastTime = content.time
      this.elapsed += dt
@@ -648,7 +755,7 @@ index ae66f14..cecc3f4 100644
      let openness = 1
      if (this.blinkTime < 0 && this.elapsed >= this.nextBlink) this.blinkTime = 0
      if (this.blinkTime >= 0) {
-@@ -183,13 +220,18 @@ class JitomeBehavior extends Behavior {
+@@ -183,17 +320,30 @@ class JitomeBehavior extends Behavior {
      const state = this.desired,
        left = state.eyes.left,
        right = state.eyes.right
@@ -671,7 +778,19 @@ index ae66f14..cecc3f4 100644
        state.mouth.open,
      )
      for (let index = 0; index < OUTLINE_PARTS.length; index++)
-@@ -228,15 +270,48 @@ class JitomeBehavior extends Behavior {
+       if (changed & (1 << OUTLINE_PARTS[index])) this.transformOutline(index)
++    // Sanny port: while the dizzy override is active, swap each
++    // eyeball's fill for the rotating spiral (the phase is the same
++    // dizzyAngle that circles the gaze, quantized like parts/eye);
++    // restore the fills when the override clears.
++    const spiralStep = dizzy
++      ? Math.floor(((dizzyAngle % FULL_TURN) / FULL_TURN) * SPIRAL_PHASE_STEPS) % SPIRAL_PHASE_STEPS
++      : -1
++    this.updateSpiral(spiralStep)
+     for (let id = 0; id < 9; id++) {
+       if (!(changed & (1 << id)) || !this.invalidator) continue
+       const o = id * 4,
+@@ -228,15 +378,48 @@ class JitomeBehavior extends Behavior {
      this.render(1)
      if (this.enabled && this.displayed) content.start()
    }
