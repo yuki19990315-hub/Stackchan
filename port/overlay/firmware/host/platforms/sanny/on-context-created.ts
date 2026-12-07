@@ -57,6 +57,10 @@ const DROOP_OFFSET_PX = 20
 // The tilt state is polled, not event-driven (see the IMU handler
 // below), at this interval.
 const POSTURE_POLL_MS = 250
+// How long the upside-down SAD reaction stays up. The same 5 s as
+// upstream's motion reactions (MOTION_DETECT_COLD_DURATION_MS in
+// the default behavior) and the face-touch heart reaction.
+const UPSIDE_DOWN_DURATION_MS = 5000
 
 // ---- sanny offline phrases: fixed lines spoken with no PC ----
 // Each entry is a WAV resource (11025 Hz mono 16-bit, see
@@ -899,7 +903,12 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     //   random phrase, or a short tone blip when no phrase loads.
     // - fallen*: no emotion at all. The whole face slowly droops
     //   while the device stays tilted instead (the poll below).
-    // - upsideDown is forwarded unchanged (SAD, as upstream).
+    // - upsideDown: SAD for UPSIDE_DOWN_DURATION_MS, handled here
+    //   (upstream maps it to SAD too, with the same duration). It
+    //   cannot be forwarded to the upstream handler: this behavior
+    //   replaces the default behavior, so the handler that was on
+    //   imu.onEvent before this section runs is not upstream's
+    //   motion reaction.
     // A shake can also make the recognizer report a fallen posture
     // right after; because fallen* never reaches the upstream
     // handler, ANGRY cannot appear during or after a shake either.
@@ -908,7 +917,10 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     // The reactions compose with the face-touch heart reaction:
     // that one owns the emotion and its restore timer, while dizzy
     // owns the gaze and droop owns the face position, so none of
-    // them can clobber another's restore.
+    // them can clobber another's restore. The upside-down reaction
+    // owns the emotion too while it runs; its restore yields when
+    // a face-touch reaction has taken the emotion over in the
+    // meantime (that reaction's own timer restores instead).
     let dizzyTimer: ReturnType<typeof Timer.set> | undefined
     let dizzyActive = false
     const startDizzy = () => {
@@ -921,12 +933,26 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         setFaceDizzy(false)
       }, DIZZY_DURATION_MS)
     }
+    // Upside-down gets the SAD reaction upstream gives it, run
+    // locally with the face-touch reaction's shape: set the
+    // emotion, restore to NEUTRAL on a timer. The restore yields
+    // to a face-touch reaction that started after it (see the
+    // composition note above).
+    let upsideDownTimer: ReturnType<typeof Timer.set> | undefined
+    const showUpsideDownSad = () => {
+      robot.face.setEmotion(Emotion.SAD)
+      if (upsideDownTimer) Timer.clear(upsideDownTimer)
+      upsideDownTimer = Timer.set(() => {
+        upsideDownTimer = undefined
+        if (faceReactionTimer) return
+        robot.face.setEmotion(Emotion.NEUTRAL)
+      }, UPSIDE_DOWN_DURATION_MS)
+    }
     if (robot.imu != null) {
       const imu = robot.imu
-      const upstreamImuHandler = imu.onEvent
       imu.onEvent = (event) => {
         if (event.motion === 'upsideDown') {
-          upstreamImuHandler?.(event)
+          showUpsideDownSad()
           return
         }
         if (event.motion !== 'shake') return
@@ -948,6 +974,13 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
           }
         })()
       }
+      // The IMU samples only while started: start() runs the
+      // timer that feeds the MotionRecognizer (see imu.ts), and
+      // without it no motion event ever fires and the posture
+      // below never changes. Upstream's default behavior is what
+      // normally starts it; this behavior replaces that file, so
+      // it starts the IMU itself. start() is double-start safe.
+      imu.start()
       // Tilt (droop) is state-driven, not event-driven: posture
       // events fire only on transitions, and returning upright
       // fires none, so an event handler cannot know the device is
