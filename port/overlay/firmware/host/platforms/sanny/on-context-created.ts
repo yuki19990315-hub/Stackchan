@@ -8,6 +8,7 @@ import Resource from 'Resource'
 import type HTTPClient from 'embedded:network/http/client'
 import type { HTTPClientProvider } from 'embedded:network/http/client'
 import runAudioProbe from 'sanny/audio-probe'
+import { createDataTransfer } from 'sanny/data-transfer'
 import { startMicCheck } from 'sanny/mic-meter'
 import { setFaceTouchHandler } from 'app-controller'
 
@@ -814,6 +815,31 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       key: 'sannyMannerMode',
       label: 'マナーモード',
       callback: toggleMannerMode,
+    })
+    // ---- sanny phone data transfer (データ転送): face photo + music ----
+    // The データ転送 toggle runs an HTTP upload server (see
+    // data-transfer.ts); the phone's browser converts and uploads a
+    // face photo and a music WAV, stored as files on the device.
+    // 写真顔 shows the uploaded photo full-screen as the face, and
+    // 音楽 plays the uploaded WAV through playWavWithMouth, so
+    // manner mode silences it like every other sound.
+    const dataTransfer = createDataTransfer(robot, playWavWithMouth)
+    robot.drawer.addDrawerButton({
+      key: 'sannyDataTransfer',
+      label: 'データ転送',
+      callback: dataTransfer.toggleServer,
+    })
+    robot.drawer.addDrawerButton({
+      key: 'sannyPhotoFace',
+      label: '写真顔',
+      callback: dataTransfer.togglePhotoFace,
+    })
+    robot.drawer.addDrawerButton({
+      key: 'sannyMusic',
+      label: '音楽',
+      callback: () => {
+        void dataTransfer.playMusic()
+      },
     })
     // Shake: the upstream behavior already starts robot.imu and maps
     // a shake to a surprised (HOT) face, so chain onto its handler

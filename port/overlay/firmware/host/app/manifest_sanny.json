@@ -26,7 +26,10 @@
     ],
     "sanny/audio-probe": "../platforms/sanny/audio-probe-disabled",
     "sanny/mic-meter": "../platforms/sanny/mic-meter",
-    "sanny/mic-meter-view": "../platforms/sanny/mic-meter-view"
+    "sanny/mic-meter-view": "../platforms/sanny/mic-meter-view",
+    "sanny/data-transfer": "../platforms/sanny/data-transfer",
+    "sanny/data-transfer-util": "../platforms/sanny/data-transfer-util",
+    "sanny/photo-face-view": "../platforms/sanny/photo-face-view"
   },
   "platforms": {
     "esp32/sanny": {
