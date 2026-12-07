@@ -1,5 +1,5 @@
 diff --git a/firmware/host/app/compose.ts b/firmware/host/app/compose.ts
-index e3114b9..9de64a4 100644
+index e3114b9..651a926 100644
 --- a/firmware/host/app/compose.ts
 +++ b/firmware/host/app/compose.ts
 @@ -198,7 +198,10 @@ export function createStackchanContext(
@@ -14,9 +14,25 @@ index e3114b9..9de64a4 100644
  
    const touch = config.Touch ? new Touch(config.Touch, createTouchOptions()) : undefined
    const touchPanelConstructor = (config.TouchPanel ?? globalEnv.device?.sensor?.TouchPanel) as
-@@ -211,9 +214,9 @@ export function createStackchanContext(
+@@ -209,11 +212,24 @@ export function createStackchanContext(
+   }
+   const touchPanel = touchPanelConstructor ? new TouchPanel(touchPanelConstructor) : undefined
    const imu = globalEnv.device?.sensor?.IMU
-     ? new IMU(globalEnv.device.sensor.IMU as ConstructorParameters<typeof IMU>[0])
+-    ? new IMU(globalEnv.device.sensor.IMU as ConstructorParameters<typeof IMU>[0])
++    ? new IMU(globalEnv.device.sensor.IMU as ConstructorParameters<typeof IMU>[0], {
++        // Sanny port: gentler shake detection. The recognizer
++        // defaults (a >=1.2 g acceleration-magnitude delta on 10
++        // consecutive 100 ms samples) demand a full second of
++        // unbroken violent shaking; a real hand shake reverses
++        // direction several times a second, so the magnitude dips
++        // between reversals and the consecutive count kept
++        // resetting — the shake event never fired on device. Half
++        // the delta for half the samples fires on a firm ~0.5 s
++        // shake, while a steady magnitude (resting, tilting) still
++        // never accumulates the count.
++        accelerationDeltaThreshold: 0.6,
++        consecutiveSamples: 5,
++      })
      : undefined
 -  const microphone = Modules.has('audio-in') ? new Microphone() : undefined
 +  const microphone = !config.sannyAudioDisabled && Modules.has('audio-in') ? new Microphone() : undefined
