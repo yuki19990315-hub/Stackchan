@@ -38,6 +38,99 @@ index 37f9ad3..cc66115 100644
  import { onLaunch } from 'app-default-behavior/on-launch'
  
  const behavior: StackchanAppBehavior = {
+diff --git a/firmware/host/app/main.ts b/firmware/host/app/main.ts
+index f567079..4e9b3f2 100644
+--- a/firmware/host/app/main.ts
++++ b/firmware/host/app/main.ts
+@@ -4,7 +4,7 @@ import { runContextCreatedBehaviors, type StackchanAppBehavior } from 'app-behav
+ import { resolveAppBehaviors } from 'app-behavior-resolver'
+ import defaultBehavior from 'app-default-behavior'
+ import { installLaunchShortcut, type LaunchShortcutButton, prepareAppLaunch } from 'app-launch'
+-import { type BootWiFiStatus, startHostBootServices } from 'boot-services'
++import { startHostBootServices } from 'boot-services'
+ import type { StackchanContext } from 'capabilities'
+ import { createStackchanContext, getHostDeviceEnvironment } from 'compose'
+ import { DOMAIN } from 'consts'
+@@ -17,7 +17,6 @@ import {
+   showStartupError,
+   showStartupSplash,
+   showWiFiConnectionStatus,
+-  showWiFiRecoveryChoice,
+   startupErrorClass,
+ } from 'startup-splash'
+ import { applyTimezone } from 'timezone-settings'
+@@ -32,7 +31,6 @@ type GlobalEnvironment = {
+ }
+ 
+ const globalEnv = globalThis as typeof globalThis & GlobalEnvironment
+-const noopButtonHandler = () => undefined
+ 
+ function installPlatformInputBridge(): void {
+   if (!Modules.has('wasm-button-bridge')) return
+@@ -64,42 +62,6 @@ function installModManagerShortcut(): void {
+   })
+ }
+ 
+-function waitForBootWiFiRecoveryChoice(status: BootWiFiStatus & { reason: string }): Promise<'retry' | 'offline'> {
+-  return new Promise((resolve) => {
+-    let resolved = false
+-    const previousAHandler = globalEnv.button?.a?.onChanged
+-    const previousCHandler = globalEnv.button?.c?.onChanged
+-
+-    const restoreButtons = () => {
+-      if (globalEnv.button?.a) {
+-        globalEnv.button.a.onChanged = previousAHandler ?? noopButtonHandler
+-      }
+-      if (globalEnv.button?.c) {
+-        globalEnv.button.c.onChanged = previousCHandler ?? noopButtonHandler
+-      }
+-    }
+-    const choose = (choice: 'retry' | 'offline') => {
+-      if (resolved) return
+-      resolved = true
+-      restoreButtons()
+-      resolve(choice)
+-    }
+-
+-    trace(`[network] ${status.message}: ${status.reason}\n`)
+-    showWiFiRecoveryChoice({
+-      message: status.message,
+-      onRetry: () => choose('retry'),
+-      onOffline: () => choose('offline'),
+-    })
+-    if (globalEnv.button?.a) {
+-      globalEnv.button.a.onChanged = () => choose('retry')
+-    }
+-    if (globalEnv.button?.c) {
+-      globalEnv.button.c.onChanged = () => choose('offline')
+-    }
+-  })
+-}
+-
+ async function main() {
+   trace('[main] start\n')
+   let dockRuntime: StackchanDockRuntime | undefined
+@@ -129,10 +91,19 @@ async function main() {
+     const experimentalMiniApps = launch.prepared
+ 
+     phase = 'network'
++    // Sanny port: no recovery-choice prompt. Upstream parks the
++    // launch after a failed boot connection until the user picks
++    // retry/offline, on the splash screen or with buttons A/C.
++    // This board has no A/C buttons, and the splash buttons are
++    // laid out for a 320-wide display, so on its 240x240 round
++    // screen the choice could never be made and the awaited
++    // network.ready promise never resolved — the app context was
++    // never created and nothing in the app started. Without a
++    // prompter, boot-services returns the failed result once the
++    // attempts are exhausted and the launch proceeds offline.
+     const bootServices = startHostBootServices({
+       wifi: {
+         onStatusChanged: showWiFiConnectionStatus,
+-        promptRecoveryChoice: waitForBootWiFiRecoveryChoice,
+       },
+     })
+     const networkReady = await bootServices.connectivity.network.ready
 diff --git a/firmware/host/modules/input/imu-motion.ts b/firmware/host/modules/input/imu-motion.ts
 index 4db19b7..0612a21 100644
 --- a/firmware/host/modules/input/imu-motion.ts
