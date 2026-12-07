@@ -948,18 +948,9 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         robot.face.setEmotion(Emotion.NEUTRAL)
       }, UPSIDE_DOWN_DURATION_MS)
     }
-    // TEMPORARY [SannyIMUDiag] traces (2026-12-07): on-device,
-    // shake/tilt/upside-down produce no reaction at all, so one
-    // diagnostic build logs each stage of the motion pipeline —
-    // whether the IMU exists, whether start() ran, every event
-    // that arrives, and the posture + raw samples the recognizer
-    // sees. Remove all [SannyIMUDiag] traces once the dead stage
-    // is found.
-    trace(`[SannyIMUDiag] robot.imu present: ${robot.imu != null}\n`)
     if (robot.imu != null) {
       const imu = robot.imu
       imu.onEvent = (event) => {
-        trace(`[SannyIMUDiag] imu event: ${event.motion}\n`)
         if (event.motion === 'upsideDown') {
           showUpsideDownSad()
           return
@@ -990,7 +981,6 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       // normally starts it; this behavior replaces that file, so
       // it starts the IMU itself. start() is double-start safe.
       imu.start()
-      trace('[SannyIMUDiag] imu.start() called\n')
       // Tilt (droop) is state-driven, not event-driven: posture
       // events fire only on transitions, and returning upright
       // fires none, so an event handler cannot know the device is
@@ -1000,8 +990,6 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       // down while a fallen posture lasts and back up when it ends.
       // While the dizzy reaction runs, the droop stays at rest so a
       // shake that ends in a tilt spins first and sinks after.
-      let posturePollCount = 0
-      const diagNum = (value: number | undefined): string => (value === undefined ? 'n/a' : value.toFixed(2))
       Timer.repeat(() => {
         const posture = imu.posture
         const tilted =
@@ -1010,22 +998,7 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
           posture === 'fallenLeft' ||
           posture === 'fallenRight'
         setFaceDroop(tilted && !dizzyActive ? DROOP_OFFSET_PX : 0)
-        // TEMPORARY [SannyIMUDiag]: every 8th poll (~2 s), log the
-        // posture the recognizer reports and the raw sample the
-        // driver last delivered (via the patch's lastSample
-        // getter), so a capture shows whether samples move at all.
-        posturePollCount += 1
-        if (posturePollCount % 8 === 0) {
-          const sample = imu.lastSample
-          const acc = sample.accelerometer
-          const gyro = sample.gyroscope
-          trace(
-            `[SannyIMUDiag] posture=${posture} acc=(${diagNum(acc?.x)}, ${diagNum(acc?.y)}, ${diagNum(acc?.z)}) gyro=(${diagNum(gyro?.x)}, ${diagNum(gyro?.y)}, ${diagNum(gyro?.z)})\n`,
-          )
-        }
       }, POSTURE_POLL_MS)
-    } else {
-      trace('[SannyIMUDiag] robot.imu is null/undefined, motion block skipped\n')
     }
   }
   if (config.sannyAudioProbe) {
