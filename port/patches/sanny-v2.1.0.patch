@@ -178,7 +178,7 @@ index 4db19b7..0612a21 100644
      this.#previousAccelerationMagnitude = undefined
      this.#motionSampleCount = 0
 diff --git a/firmware/host/modules/input/imu.ts b/firmware/host/modules/input/imu.ts
-index f58cc97..dadad5c 100644
+index f58cc97..d06fcea 100644
 --- a/firmware/host/modules/input/imu.ts
 +++ b/firmware/host/modules/input/imu.ts
 @@ -4,6 +4,7 @@ import {
@@ -189,10 +189,83 @@ index f58cc97..dadad5c 100644
  } from 'imu-motion'
  import { createIMUInputEvent, type IMUInputEvent } from 'input-event'
  import Time from 'time'
-@@ -37,6 +38,15 @@ export default class IMU {
-     this.#driver.configure?.({ order: 'zxy' })
-   }
+@@ -21,6 +22,22 @@ type IMUDriver = {
  
+ type IMUConstructor = new (options: unknown) => IMUDriver
+ 
++// Sanny port: rest-pose gravity correction. The board lives in a
++// gacha capsule tilted ~30-45 degrees forward, so its rest pose is
++// nowhere near the recognizer's canonical upright and absolute-
++// frame posture classification misfires (a left tilt reads as
++// upsideDown, a right tilt lands between axes). SANNY_REST_GRAVITY
++// is the accelerometer vector measured on the real device sitting
++// in its capsule at rest; every sample is rotated by the shortest
++// arc that takes this vector onto +Y before the recognizer sees
++// it, making posture classification relative to the capsule rest
++// pose. To re-measure: with the device sitting in the capsule at
++// rest, average ~1 s of raw accelerometer samples (e.g. via a
++// temporary trace of the driver samples in #sample) and paste the
++// average here, in g — it is normalized in code, so it does not
++// need to be exactly unit length.
++const SANNY_REST_GRAVITY: IMUVector3 = { x: 0, y: 1, z: 0 }
++
+ export default class IMU {
+   #driver: IMUDriver
+   #timer: Timer | undefined
+@@ -28,6 +45,19 @@ export default class IMU {
+   #interval: number
+   #lastSample: IMUSample = {}
+   #sampleErrorReported = false
++  // Sanny port: rest-pose correction terms, computed once in the
++  // constructor from SANNY_REST_GRAVITY. The rotation is stored as
++  // Rodrigues terms: with ref the normalized rest gravity and
++  // u = ref x +Y, rotate(v) = v + (u x v) + (u x (u x v)) /
++  // (1 + ref.y). When ref is +Y itself u is zero and the transform
++  // is exactly the identity. The degenerate ref ~ -Y cannot use
++  // that form (division by 1 + ref.y ~ 0), so it stores a unit
++  // axis perpendicular to ref in #gravityFlipAxis and rotates 180
++  // degrees about it instead. Both stay undefined when there is
++  // nothing to correct, and samples then pass through untouched.
++  #gravityAxis: IMUVector3 | undefined
++  #gravityFactor = 0
++  #gravityFlipAxis: IMUVector3 | undefined
+   onEvent?: (event: IMUInputEvent) => void
+ 
+   constructor(IMUConstructor: IMUConstructor, options: IMUOptions = {}) {
+@@ -35,6 +65,43 @@ export default class IMU {
+     this.#driver = new IMUConstructor({})
+     this.#interval = options.interval ?? 100
+     this.#driver.configure?.({ order: 'zxy' })
++    this.#setupGravityCorrection()
++  }
++
++  #setupGravityCorrection(): void {
++    const gravity = SANNY_REST_GRAVITY
++    const length = Math.sqrt(gravity.x * gravity.x + gravity.y * gravity.y + gravity.z * gravity.z)
++    if (length === 0) return
++    const ref: IMUVector3 = { x: gravity.x / length, y: gravity.y / length, z: gravity.z / length }
++    const cos = ref.y
++    if (cos >= 1 - 1e-6) return
++    if (cos <= -1 + 1e-6) {
++      // Rest pose upside down: any axis perpendicular to ref gives
++      // a valid 180-degree shortest arc. Cross ref with the world
++      // axis it is less aligned with, for a well-conditioned axis.
++      const cross =
++        Math.abs(ref.x) <= Math.abs(ref.z)
++          ? { x: 0, y: ref.z, z: -ref.y }
++          : { x: ref.y, y: -ref.x, z: 0 }
++      const crossLength = Math.sqrt(cross.x * cross.x + cross.y * cross.y + cross.z * cross.z)
++      this.#gravityFlipAxis = {
++        x: cross.x / crossLength,
++        y: cross.y / crossLength,
++        z: cross.z / crossLength,
++      }
++      return
++    }
++    this.#gravityAxis = { x: -ref.z, y: 0, z: ref.x }
++    this.#gravityFactor = 1 / (1 + cos)
++  }
++
 +  /**
 +   * Sanny port: the recognizer's current posture, updated by the
 +   * sampling timer while started. Lets behaviors poll the tilt
@@ -200,12 +273,56 @@ index f58cc97..dadad5c 100644
 +   */
 +  get posture(): Posture {
 +    return this.#recognizer.currentPosture
+   }
+ 
+   #sample(): IMUSample {
+@@ -42,6 +109,36 @@ export default class IMU {
+     return copySample(this.#lastSample)
+   }
+ 
++  /**
++   * Sanny port: rotate one raw sample's accelerometer into the
++   * capsule rest frame (see SANNY_REST_GRAVITY). The gyroscope is
++   * passed through untouched: its shake path is disabled, and the
++   * accelerometer shake detection uses magnitude only, which the
++   * rotation preserves.
++   */
++  #correctSample(sample: IMUSample): IMUSample {
++    if (!sample.accelerometer || (!this.#gravityAxis && !this.#gravityFlipAxis)) return sample
++    return { ...sample, accelerometer: this.#rotateGravity(sample.accelerometer) }
 +  }
 +
-   #sample(): IMUSample {
-     this.#lastSample = this.#driver.sample()
-     return copySample(this.#lastSample)
-@@ -91,4 +101,4 @@ function errorMessage(error: unknown): string {
++  #rotateGravity(v: IMUVector3): IMUVector3 {
++    const flip = this.#gravityFlipAxis
++    if (flip) {
++      const d = 2 * (flip.x * v.x + flip.y * v.y + flip.z * v.z)
++      return { x: d * flip.x - v.x, y: d * flip.y - v.y, z: d * flip.z - v.z }
++    }
++    const u = this.#gravityAxis
++    if (!u) return { ...v }
++    const cx = u.y * v.z - u.z * v.y
++    const cy = u.z * v.x - u.x * v.z
++    const cz = u.x * v.y - u.y * v.x
++    const dx = u.y * cz - u.z * cy
++    const dy = u.z * cx - u.x * cz
++    const dz = u.x * cy - u.y * cx
++    const f = this.#gravityFactor
++    return { x: v.x + cx + dx * f, y: v.y + cy + dy * f, z: v.z + cz + dz * f }
++  }
++
+   start(): void {
+     if (this.#timer) return
+     this.#timer = Timer.repeat(() => {
+@@ -59,7 +156,7 @@ export default class IMU {
+         }
+         return
+       }
+-      const motion = this.#recognizer.update(sample, ticks)
++      const motion = this.#recognizer.update(this.#correctSample(sample), ticks)
+       if (motion) this.onEvent?.(createIMUInputEvent(motion.type, ticks))
+     }, this.#interval)
+   }
+@@ -91,4 +188,4 @@ function errorMessage(error: unknown): string {
    return String(error)
  }
  
