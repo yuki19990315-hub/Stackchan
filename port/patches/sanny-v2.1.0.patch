@@ -38,6 +38,185 @@ index 37f9ad3..cc66115 100644
  import { onLaunch } from 'app-default-behavior/on-launch'
  
  const behavior: StackchanAppBehavior = {
+diff --git a/firmware/host/modules/input/imu-motion.ts b/firmware/host/modules/input/imu-motion.ts
+index 4db19b7..0612a21 100644
+--- a/firmware/host/modules/input/imu-motion.ts
++++ b/firmware/host/modules/input/imu-motion.ts
+@@ -27,7 +27,7 @@ export type MotionRecognizerOptions = {
+   postureConsecutiveSamples?: number
+ }
+ 
+-type Posture = 'unknown' | 'upright' | 'fallenForward' | 'fallenBackward' | 'fallenLeft' | 'fallenRight' | 'upsideDown'
++export type Posture = 'unknown' | 'upright' | 'fallenForward' | 'fallenBackward' | 'fallenLeft' | 'fallenRight' | 'upsideDown'
+ 
+ export class MotionRecognizer {
+   #previousAccelerationMagnitude: number | undefined
+@@ -54,6 +54,16 @@ export class MotionRecognizer {
+     this.#postureConsecutiveSamples = options.postureConsecutiveSamples ?? 3
+   }
+ 
++  /**
++   * Sanny port: the posture the recognizer currently believes the
++   * device is in. Motion events fire only on posture transitions
++   * (and never for returning upright), so state-driven reactions
++   * need this to know the device is still tilted — or upright again.
++   */
++  get currentPosture(): Posture {
++    return this.#currentPosture
++  }
++
+   reset(): void {
+     this.#previousAccelerationMagnitude = undefined
+     this.#motionSampleCount = 0
+diff --git a/firmware/host/modules/input/imu.ts b/firmware/host/modules/input/imu.ts
+index f58cc97..dadad5c 100644
+--- a/firmware/host/modules/input/imu.ts
++++ b/firmware/host/modules/input/imu.ts
+@@ -4,6 +4,7 @@ import {
+   MotionRecognizer,
+   type MotionRecognizerOptions,
+   type MotionType,
++  type Posture,
+ } from 'imu-motion'
+ import { createIMUInputEvent, type IMUInputEvent } from 'input-event'
+ import Time from 'time'
+@@ -37,6 +38,15 @@ export default class IMU {
+     this.#driver.configure?.({ order: 'zxy' })
+   }
+ 
++  /**
++   * Sanny port: the recognizer's current posture, updated by the
++   * sampling timer while started. Lets behaviors poll the tilt
++   * state instead of relying on transition-only motion events.
++   */
++  get posture(): Posture {
++    return this.#recognizer.currentPosture
++  }
++
+   #sample(): IMUSample {
+     this.#lastSample = this.#driver.sample()
+     return copySample(this.#lastSample)
+@@ -91,4 +101,4 @@ function errorMessage(error: unknown): string {
+   return String(error)
+ }
+ 
+-export { type IMUSample, type IMUVector3, MotionRecognizer, type MotionType }
++export { type IMUSample, type IMUVector3, MotionRecognizer, type MotionType, type Posture }
+diff --git a/firmware/host/modules/ui/application/app-controller.ts b/firmware/host/modules/ui/application/app-controller.ts
+index 2fa37d0..6f05413 100644
+--- a/firmware/host/modules/ui/application/app-controller.ts
++++ b/firmware/host/modules/ui/application/app-controller.ts
+@@ -56,6 +56,24 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
+   throw new TypeError('mini app create must return a Piu Container or MiniAppInstance')
+ }
+ 
++// Sanny port: a behavior can register a handler that runs when the face
++// is tapped. Upstream only traces the tap; the sanny behavior uses this
++// for the face-touch reaction (conversation mode is NOT toggled here).
++let faceTouchHandler: (() => void) | null = null
++
++export function setFaceTouchHandler(handler: (() => void) | null): void {
++  faceTouchHandler = handler
++}
++
++// Sanny port: the same slot for a swipe across the face. The face
++// behaviors bubble 'onFaceSwipe' for a drag (see behaviors/face), so
++// a behavior can tell petting apart from a tap.
++let faceSwipeHandler: (() => void) | null = null
++
++export function setFaceSwipeHandler(handler: (() => void) | null): void {
++  faceSwipeHandler = handler
++}
++
+ export class AppController extends Behavior {
+   #application: PiuApplication | null = null
+   #activeMiniApp: ActiveMiniApp | null = null
+@@ -266,9 +284,15 @@ export class AppController extends Behavior {
+ 
+   onFaceTouch(): void {
+     trace('[AppController] onFaceTouch\n')
++    faceTouchHandler?.()
+     this.#application?.distribute('onAppBarReveal')
+   }
+ 
++  onFaceSwipe(): void {
++    trace('[AppController] onFaceSwipe\n')
++    faceSwipeHandler?.()
++  }
++
+   onMiniAppLauncher(): void {
+     this.showMiniAppLauncher()
+   }
+diff --git a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
+index 5c760a2..a2ac0a3 100644
+--- a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
++++ b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: board-specific safe balloon layout.
++import config from 'mc/config'
+ import { createFaceState, type FaceState, toPiuColorNumber, toPiuColorString } from 'face-state'
+ import {
+   type BehaviorConstructor,
+@@ -57,6 +59,7 @@ function getTextStyle(font: string, color: number | string): PiuStyle {
+ }
+ 
+ export const MultiRowBalloon = Container.template((opts: MultiRowBalloonOptions = {}) => {
++  opts = { ...config.multiRowBalloonLayout, ...opts }
+   const o = { ...defaultOptions, ...opts }
+   let background: PiuPort | null = null
+   let bodyText: BodyText | null = null
+diff --git a/firmware/host/modules/ui/components/bubble/speech-balloon.ts b/firmware/host/modules/ui/components/bubble/speech-balloon.ts
+index 065f54a..49fbeef 100644
+--- a/firmware/host/modules/ui/components/bubble/speech-balloon.ts
++++ b/firmware/host/modules/ui/components/bubble/speech-balloon.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: board-specific safe balloon layout.
++import config from 'mc/config'
+ import { createFaceState, type FaceState, toPiuColorNumber, toPiuColorString } from 'face-state'
+ import {
+   type BehaviorConstructor,
+@@ -44,6 +46,7 @@ type BalloonOptions = {
+   height?: number
+   rows?: number
+   minHeight?: number
++  maxHeight?: number
+   padding?: number
+   paddingX?: number
+   paddingY?: number
+@@ -140,16 +143,22 @@ function getBubbleSkin(color: number, tail: SpeechBalloonTail): PiuSkin {
+ }
+ 
+ export const SpeechBalloon = Container.template((opts: BalloonOptions = {}) => {
++  opts = { ...config.speechBalloonLayout, ...opts }
+   const o = { ...defaultOptions, ...opts }
+   const paddingX = resolveDimension(opts.paddingX ?? opts.padding, defaultOptions.paddingX)
+   const paddingY = resolveDimension(opts.paddingY ?? opts.padding, defaultOptions.paddingY)
+   const minHeight = resolveDimension(opts.minHeight, defaultOptions.minHeight)
+-  const rowCount = opts.rows === undefined ? 0 : Math.max(1, Math.min(8, Math.floor(opts.rows)))
++  let rowCount = opts.rows === undefined ? 0 : Math.max(1, Math.min(8, Math.floor(opts.rows)))
+   const tail = resolveTail(opts)
+ 
+   const style = getTextStyle(o.font, '#000')
+   const lineHeight = Math.max(1, style.measure('Mg').height ?? 0)
+-  const fixedHeight = opts.height ?? (rowCount ? Math.max(minHeight, paddingY * 2 + lineHeight * rowCount) : undefined)
++  // Use complete text rows when capping automatic growth on a small panel.
++  const maxHeight = opts.maxHeight === undefined ? Infinity : Math.max(minHeight,
++    paddingY * 2 + lineHeight * Math.max(1, Math.floor((opts.maxHeight - paddingY * 2) / lineHeight)))
++  if (rowCount && opts.maxHeight !== undefined) rowCount = Math.min(rowCount, Math.max(1, Math.floor((maxHeight - paddingY * 2) / lineHeight)))
++  const requestedHeight = opts.height ?? (rowCount ? Math.max(minHeight, paddingY * 2 + lineHeight * rowCount) : undefined)
++  const fixedHeight = requestedHeight === undefined ? undefined : Math.min(maxHeight, requestedHeight)
+   let background: WithSkin | null = null
+   let bodyText: PiuText | null = null
+   let rowLabels: PiuLabel[] = []
+@@ -200,7 +209,7 @@ export const SpeechBalloon = Container.template((opts: BalloonOptions = {}) => {
+     if (fixedHeight !== undefined) return fixedHeight
+     const availableWidth = resolveWidth(self) - paddingX * 2
+     const lines = countWrappedLines(text ?? '', availableWidth)
+-    return Math.max(minHeight, paddingY * 2 + lineHeight * lines)
++    return Math.min(maxHeight, Math.max(minHeight, paddingY * 2 + lineHeight * lines))
+   }
+ 
+   const applyHeight = (self: ResizableContainer, height: number) => {
 diff --git a/firmware/host/modules/ui/components/drawer/drawer.ts b/firmware/host/modules/ui/components/drawer/drawer.ts
 index 5d03922..1fd903d 100644
 --- a/firmware/host/modules/ui/components/drawer/drawer.ts
@@ -72,108 +251,43 @@ index 5d03922..1fd903d 100644
          this.startAnimation(container, to)
        }
        toggle(container: PiuContainer) {
-diff --git a/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts b/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
-index 2112bdc..dff4ae4 100644
---- a/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
-+++ b/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
-@@ -30,7 +30,8 @@ const batteryIconHeight = 16 * faceStatusScale
- const batteryIconTop = (barHeight - batteryIconHeight) / 2
- const batteryStatusIconLeft = batteryIconLeft + batteryIconWidth + 4
- const clockWidth = 64 * faceStatusScale
--const clockLeft = (UI.screenWidth - clockWidth) / 2
-+// Sanny port: keep controls within the circular panel's accessible center.
-+const clockLeft = (UI.screenWidth - UI.safeInset * 2 - clockWidth) / 2
- const minimumValidTimeMs = 1672722071_000
- const clockRefreshIntervalMs = 1000
- const batteryRefreshIntervalMs = 60_000
-@@ -446,9 +447,9 @@ export const ChatStatusBar = Container.template((options: ChatStatusBarOptions =
-   return {
-     name: 'ChatStatusBar',
-     anchor: 'APP_BAR',
--    left: 0,
--    right: 0,
--    top: 0,
-+    left: UI.safeInset,
-+    right: UI.safeInset,
-+    top: UI.safeInset,
-     height: barHeight,
-     skin: skins.bar,
-     contents: [
-diff --git a/firmware/package.json b/firmware/package.json
-index 863270e..dc054e4 100644
---- a/firmware/package.json
-+++ b/firmware/package.json
-@@ -113,7 +113,10 @@
-     "test:avatar-dsl:groups:build": "node scripts/run-mcconfig.mjs -dn -i -m -p lin/m5stack -t build mods/examples/avatar-dsl/tests/manifest.groups.json",
-     "setup:webrtc": "node scripts/setup-webrtc.mjs",
-     "test:media-before-transport:build:cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32/m5stack_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\"",
--    "test:media-before-transport:build:m5stackchan_cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32:./host/platforms/m5stackchan_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\""
-+    "test:media-before-transport:build:m5stackchan_cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32:./host/platforms/m5stackchan_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\"",
-+    "build:sanny": "node scripts/firmware.mjs build sanny",
-+    "build:sanny:sim": "node scripts/run-mcconfig.mjs -m -p win -t build host/app/manifest_sanny_sim.json",
-+    "test:sanny": "node --experimental-vm-modules --test host/platforms/sanny/*.test.mjs"
-   },
-   "type": "module",
-   "repository": {
-diff --git a/firmware/scripts/firmware.mjs b/firmware/scripts/firmware.mjs
-index 8456b49..deec036 100644
---- a/firmware/scripts/firmware.mjs
-+++ b/firmware/scripts/firmware.mjs
-@@ -284,7 +284,11 @@ function run(bin, binArgs, cwd = process.cwd()) {
-   }
+diff --git a/firmware/host/modules/ui/components/effects/emoticon.ts b/firmware/host/modules/ui/components/effects/emoticon.ts
+index c32a946..2b49d28 100644
+--- a/firmware/host/modules/ui/components/effects/emoticon.ts
++++ b/firmware/host/modules/ui/components/effects/emoticon.ts
+@@ -1,3 +1,5 @@
++// Sanny port modification: optional board-specific effect placement.
++import config from 'mc/config'
+ import { SPRITE_PULSE_FRAME_COUNT, spritePulseVariantForFraction } from 'effects/emoticon-pulse'
+ import {
+   DEFAULT_FACE_PRIMARY_COLOR,
+@@ -526,7 +528,7 @@ const Sleepy = Port.template((opts: EmoticonOptions) => ({
+ }))
  
-   ensureBuildOutputDirectory()
--  const result = spawnSync(bin, binArgs, { cwd, env: subprocessEnvironment, stdio: 'inherit' })
-+  // Windows SDK launchers are .bat files; invoke the underlying tool without a shell.
-+  const windowsTool = process.platform === 'win32' && process.env.MODDABLE && ['mcconfig', 'mcrun', 'mcpack'].includes(bin)
-+  const executable = windowsTool ? path.join(process.env.MODDABLE, 'build/bin/win/release/tools.exe') : bin
-+  const executableArgs = windowsTool ? [bin, ...binArgs] : binArgs
-+  const result = spawnSync(executable, executableArgs, { cwd, env: subprocessEnvironment, stdio: 'inherit' })
-   if (result.error) {
-     console.error(`[stack-chan] ${bin}を実行できませんでした: ${result.error.message}`)
-     console.error('[stack-chan] npm run setup と npm run doctor を確認してください。')
-diff --git a/firmware/scripts/lib/devices.mjs b/firmware/scripts/lib/devices.mjs
-index 4b72226..37b8ce1 100644
---- a/firmware/scripts/lib/devices.mjs
-+++ b/firmware/scripts/lib/devices.mjs
-@@ -1,4 +1,10 @@
- export const devices = {
-+  sanny: {
-+    platform: './host/platforms/sanny',
-+    manifest: './host/app/manifest_sanny.json',
-+    label: 'Sanny Waveshare ESP32-S3-Touch-LCD-1.28 (no audio/servo)',
-+    esptoolChip: 'esp32s3',
-+  },
-   m5stackchan_cores3: {
-     platform: './host/platforms/m5stackchan_cores3',
-     manifest: './host/app/manifest_m5stackchan_cores3.json',
-diff --git a/firmware/scripts/run-mcconfig.mjs b/firmware/scripts/run-mcconfig.mjs
-index 595adbd..f4cbcf5 100644
---- a/firmware/scripts/run-mcconfig.mjs
-+++ b/firmware/scripts/run-mcconfig.mjs
-@@ -62,7 +62,10 @@ if (targetsM5StackChanCoreS3(args)) {
-     process.exit(1)
-   }
- }
--const result = spawnSync('mcconfig', [...moddableOutputArguments(), ...args], {
-+const windowsTool = process.platform === 'win32' && process.env.MODDABLE
-+const executable = windowsTool ? path.join(process.env.MODDABLE, 'build/bin/win/release/tools.exe') : 'mcconfig'
-+const toolArgs = windowsTool ? ['mcconfig', ...moddableOutputArguments(), ...args] : [...moddableOutputArguments(), ...args]
-+const result = spawnSync(executable, toolArgs, {
-   env: subprocessEnvironment,
-   stdio: 'inherit',
- })
+ export const Emoticon = Container.template((opts: EmoticonParams) => {
+-  const data = opts ?? { key: 'heart' }
++  const data = { ...config.emoticonLayout?.[opts?.key ?? 'heart'], ...(opts ?? { key: 'heart' }) }
+   const key = data.key
+   const name = data.name ?? `Emoticon:${key}`
+   let content: PiuContent
 diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmware/host/modules/ui/components/face/behaviors/face.ts
-index 1d5b27a..e553c38 100644
+index 1d5b27a..772d648 100644
 --- a/firmware/host/modules/ui/components/face/behaviors/face.ts
 +++ b/firmware/host/modules/ui/components/face/behaviors/face.ts
-@@ -1,3 +1,5 @@
+@@ -1,9 +1,12 @@
 +// Sanny port modification: configurable origin and horizontal part placement; rendering and motions unchanged.
 +import config from 'mc/config'
  import type { FaceSkinPalette } from 'face-skin'
  import {
    copyFaceState,
-@@ -45,6 +47,11 @@ type FaceBehaviorOptions = {
+   copyFaceStateForDistribution,
+   createFaceState,
+   type FaceState,
++  faceMotionOverride,
+   faceStatesEqual,
+ } from 'face-state'
+ import { createBlinkMotion } from 'motions/blink'
+@@ -45,6 +48,22 @@ type FaceBehaviorOptions = {
    intervalMs?: number
  }
  
@@ -182,10 +296,21 @@ index 1d5b27a..e553c38 100644
 +// surfaces a touch-ended event, so the two were indistinguishable.
 +const FACE_SWIPE_MIN_MOVEMENT = 24
 +
++// Sanny port: the shake reaction makes the eyes spin (see the
++// motion-reaction overrides in face-state): the eye parts draw
++// rotating spirals in place of the irises, and the gaze circles
++// underneath. One revolution per DIZZY_PERIOD_MS; the iris offset
++// is gaze * 2 px, so the radius below moves the eyes by ±4.4 px.
++const DIZZY_PERIOD_MS = 700
++const DIZZY_GAZE_RADIUS = 2.2
++// Sanny port: the tilt reaction eases the whole face toward the
++// droop target at this speed — a full 20 px droop takes ~2.5 s.
++const DROOP_SPEED_PX_PER_MS = 0.008
++
  export class FaceBehavior extends Behavior {
    #current: FaceState
    #desired: FaceState
-@@ -58,6 +65,10 @@ export class FaceBehavior extends Behavior {
+@@ -58,6 +77,13 @@ export class FaceBehavior extends Behavior {
    #skinPalette: FaceSkinPalette | null
    #breathPixels: number
    #breathOffset: number
@@ -193,10 +318,13 @@ index 1d5b27a..e553c38 100644
 +  #touchStartY: number
 +  #touchMaxMovement: number
 +  #touchTracking: boolean
++  #dizzyAngle: number
++  #droopOffset: number
++  #droopApplied: number
  
    constructor({ motions, intervalMs }: FaceBehaviorOptions) {
      super()
-@@ -77,6 +88,10 @@ export class FaceBehavior extends Behavior {
+@@ -77,6 +103,13 @@ export class FaceBehavior extends Behavior {
      this.#skinPalette = null
      this.#breathPixels = 6
      this.#breathOffset = 0
@@ -204,10 +332,58 @@ index 1d5b27a..e553c38 100644
 +    this.#touchStartY = 0
 +    this.#touchMaxMovement = 0
 +    this.#touchTracking = false
++    this.#dizzyAngle = 0
++    this.#droopOffset = 0
++    this.#droopApplied = 0
      this.intervalMs = intervalMs ?? 33
    }
  
-@@ -137,8 +152,36 @@ export class FaceBehavior extends Behavior {
+@@ -125,20 +158,80 @@ export class FaceBehavior extends Behavior {
+     for (const motion of this.#motions) {
+       motion(interval, this.#current)
+     }
++    // Sanny port: motion-reaction overrides (see face-state). While
++    // the dizzy override is active, both eyes' gaze is driven around
++    // a circle, replacing the saccade's random walk for as long as
++    // it lasts; when it clears, the gaze settles back on its own
++    // because every tick starts from the desired state.
++    if (faceMotionOverride.dizzy) {
++      this.#dizzyAngle += (interval * Math.PI * 2) / DIZZY_PERIOD_MS
++      const gazeX = Math.cos(this.#dizzyAngle) * DIZZY_GAZE_RADIUS
++      const gazeY = Math.sin(this.#dizzyAngle) * DIZZY_GAZE_RADIUS
++      this.#current.eyes.left.gazeX = gazeX
++      this.#current.eyes.left.gazeY = gazeY
++      this.#current.eyes.right.gazeX = gazeX
++      this.#current.eyes.right.gazeY = gazeY
++      // The eye parts draw a spiral in place of the iris while the
++      // phase is set, rotating with the same angle, so the eyes
++      // spin as spirals — and circle as they spin.
++      this.#current.eyes.left.spiral = this.#dizzyAngle
++      this.#current.eyes.right.spiral = this.#dizzyAngle
++    }
+     if (!this.#hasBaseCoordinates) {
+       this.captureBaseCoordinates(container)
+     }
+     const nextBreathOffset = Math.round(this.#current.breath * this.#breathPixels)
+-    const dy = nextBreathOffset - this.#breathOffset
++    // Sanny port: ease the whole-face droop toward the override
++    // target and fold the change into the same container move as
++    // the breath offset, so the container moves once per tick. Only
++    // the sum of the two offsets is visible, so the trackers only
++    // advance when the container actually moves.
++    const droopTarget = faceMotionOverride.droop
++    if (this.#droopOffset !== droopTarget) {
++      const step = interval * DROOP_SPEED_PX_PER_MS
++      const delta = droopTarget - this.#droopOffset
++      this.#droopOffset += Math.abs(delta) <= step ? delta : Math.sign(delta) * step
++    }
++    const nextDroopOffset = Math.round(this.#droopOffset)
++    const dy = nextBreathOffset - this.#breathOffset + (nextDroopOffset - this.#droopApplied)
+     if (dy !== 0) {
+       container.moveBy(0, dy)
+       this.#breathOffset = nextBreathOffset
++      this.#droopApplied = nextDroopOffset
+     }
      this.distributeFaceState(container)
    }
  
@@ -246,7 +422,7 @@ index 1d5b27a..e553c38 100644
    }
  
    getBaseCoordinates(container: PiuContainer): { left: number; top: number } {
-@@ -221,11 +264,17 @@ export class FaceBehavior extends Behavior {
+@@ -221,11 +314,17 @@ export class FaceBehavior extends Behavior {
    }
  }
  
@@ -267,7 +443,7 @@ index 1d5b27a..e553c38 100644
  function resolveFaceBaseParams(data: FaceBaseParams, it?: FaceBaseParams): FaceBaseParams {
    return {
      ...data,
-@@ -271,9 +320,9 @@ export const SimpleFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
+@@ -271,9 +370,9 @@ export const SimpleFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
      width,
      height,
      contents: [
@@ -280,7 +456,7 @@ index 1d5b27a..e553c38 100644
      ],
    }
  })
-@@ -303,9 +352,9 @@ export const RelaxedFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParam
+@@ -303,9 +402,9 @@ export const RelaxedFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParam
    height: $.height ?? DEFAULT_FACE_HEIGHT,
    motions: $.motions ?? [createBreathMotion({ duration: 6000 })],
    contents: [
@@ -293,7 +469,7 @@ index 1d5b27a..e553c38 100644
    ],
  }))
  
-@@ -321,24 +370,24 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
+@@ -321,24 +420,24 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
      width,
      height,
      contents: [
@@ -323,7 +499,7 @@ index 1d5b27a..e553c38 100644
          cy: mouthCy,
          maxWidth: 70,
          maxHeight: 32,
-@@ -346,7 +395,7 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
+@@ -346,7 +445,7 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
          canvasHeight: height,
        }),
        new DogNose({
@@ -332,7 +508,7 @@ index 1d5b27a..e553c38 100644
          cy: mouthCy,
          canvasWidth: width,
          canvasHeight: height,
-@@ -366,9 +415,9 @@ export const ImageFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
+@@ -366,9 +465,9 @@ export const ImageFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
      width,
      height,
      contents: [
@@ -345,122 +521,6 @@ index 1d5b27a..e553c38 100644
      ],
    }
  })
-diff --git a/firmware/host/modules/ui/components/effects/emoticon.ts b/firmware/host/modules/ui/components/effects/emoticon.ts
---- a/firmware/host/modules/ui/components/effects/emoticon.ts
-+++ b/firmware/host/modules/ui/components/effects/emoticon.ts
-@@ -1,3 +1,5 @@
-+// Sanny port modification: optional board-specific effect placement.
-+import config from 'mc/config'
- import { SPRITE_PULSE_FRAME_COUNT, spritePulseVariantForFraction } from 'effects/emoticon-pulse'
- import {
-   DEFAULT_FACE_PRIMARY_COLOR,
-@@ -526,7 +528,7 @@
- }))
- 
- export const Emoticon = Container.template((opts: EmoticonParams) => {
--  const data = opts ?? { key: 'heart' }
-+  const data = { ...config.emoticonLayout?.[opts?.key ?? 'heart'], ...(opts ?? { key: 'heart' }) }
-   const key = data.key
-   const name = data.name ?? `Emoticon:${key}`
-   let content: PiuContent
-diff --git a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
---- a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
-+++ b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
-@@ -1,3 +1,5 @@
-+// Sanny port modification: board-specific safe balloon layout.
-+import config from 'mc/config'
- import { createFaceState, type FaceState, toPiuColorNumber, toPiuColorString } from 'face-state'
- import {
-   type BehaviorConstructor,
-@@ -57,6 +59,7 @@
- }
- 
- export const MultiRowBalloon = Container.template((opts: MultiRowBalloonOptions = {}) => {
-+  opts = { ...config.multiRowBalloonLayout, ...opts }
-   const o = { ...defaultOptions, ...opts }
-   let background: PiuPort | null = null
-   let bodyText: BodyText | null = null
-diff --git a/firmware/host/modules/ui/components/foundation/theme.ts b/firmware/host/modules/ui/components/foundation/theme.ts
---- a/firmware/host/modules/ui/components/foundation/theme.ts
-+++ b/firmware/host/modules/ui/components/foundation/theme.ts
-@@ -1,10 +1,13 @@
- import { getLocalizationLanguage } from 'localization'
-+// Sanny port: let the board select its physical viewport dimensions.
-+import config from 'mc/config'
- import type { Skin as PiuSkin, Style as PiuStyle } from 'piu/MC'
- import { Skin, Style } from 'piu/MC'
- 
- export const UI = Object.freeze({
--  screenWidth: 320,
--  screenHeight: 240,
-+  screenWidth: config.uiScreenWidth ?? 320,
-+  screenHeight: config.uiScreenHeight ?? 240,
-+  safeInset: config.uiSafeInset ?? 0,
-   headerHeight: 40,
-   touchTarget: 44,
-   radius: 6,
-@@ -48,7 +51,9 @@
- let cachedFont = ''
- 
- export function uiFont(): string {
--  return getLocalizationLanguage() === 'zh-CN' ? 'StackchanCJK-12' : 'k8x12-12'
-+  const language = getLocalizationLanguage()
-+  if (language === 'ja' && config.uiFontJa) return config.uiFontJa
-+  return language === 'zh-CN' ? 'StackchanCJK-12' : 'k8x12-12'
- }
- 
- export function uiStyles(): FoundationStyles {
-diff --git a/firmware/host/modules/ui/components/bubble/speech-balloon.ts b/firmware/host/modules/ui/components/bubble/speech-balloon.ts
---- a/firmware/host/modules/ui/components/bubble/speech-balloon.ts
-+++ b/firmware/host/modules/ui/components/bubble/speech-balloon.ts
-@@ -1,3 +1,5 @@
-+// Sanny port modification: board-specific safe balloon layout.
-+import config from 'mc/config'
- import { createFaceState, type FaceState, toPiuColorNumber, toPiuColorString } from 'face-state'
- import {
-   type BehaviorConstructor,
-@@ -44,6 +46,7 @@
-   height?: number
-   rows?: number
-   minHeight?: number
-+  maxHeight?: number
-   padding?: number
-   paddingX?: number
-   paddingY?: number
-@@ -140,16 +143,22 @@
- }
- 
- export const SpeechBalloon = Container.template((opts: BalloonOptions = {}) => {
-+  opts = { ...config.speechBalloonLayout, ...opts }
-   const o = { ...defaultOptions, ...opts }
-   const paddingX = resolveDimension(opts.paddingX ?? opts.padding, defaultOptions.paddingX)
-   const paddingY = resolveDimension(opts.paddingY ?? opts.padding, defaultOptions.paddingY)
-   const minHeight = resolveDimension(opts.minHeight, defaultOptions.minHeight)
--  const rowCount = opts.rows === undefined ? 0 : Math.max(1, Math.min(8, Math.floor(opts.rows)))
-+  let rowCount = opts.rows === undefined ? 0 : Math.max(1, Math.min(8, Math.floor(opts.rows)))
-   const tail = resolveTail(opts)
- 
-   const style = getTextStyle(o.font, '#000')
-   const lineHeight = Math.max(1, style.measure('Mg').height ?? 0)
--  const fixedHeight = opts.height ?? (rowCount ? Math.max(minHeight, paddingY * 2 + lineHeight * rowCount) : undefined)
-+  // Use complete text rows when capping automatic growth on a small panel.
-+  const maxHeight = opts.maxHeight === undefined ? Infinity : Math.max(minHeight,
-+    paddingY * 2 + lineHeight * Math.max(1, Math.floor((opts.maxHeight - paddingY * 2) / lineHeight)))
-+  if (rowCount && opts.maxHeight !== undefined) rowCount = Math.min(rowCount, Math.max(1, Math.floor((maxHeight - paddingY * 2) / lineHeight)))
-+  const requestedHeight = opts.height ?? (rowCount ? Math.max(minHeight, paddingY * 2 + lineHeight * rowCount) : undefined)
-+  const fixedHeight = requestedHeight === undefined ? undefined : Math.min(maxHeight, requestedHeight)
-   let background: WithSkin | null = null
-   let bodyText: PiuText | null = null
-   let rowLabels: PiuLabel[] = []
-@@ -200,7 +209,7 @@
-     if (fixedHeight !== undefined) return fixedHeight
-     const availableWidth = resolveWidth(self) - paddingX * 2
-     const lines = countWrappedLines(text ?? '', availableWidth)
--    return Math.max(minHeight, paddingY * 2 + lineHeight * lines)
-+    return Math.min(maxHeight, Math.max(minHeight, paddingY * 2 + lineHeight * lines))
-   }
- 
-   const applyHeight = (self: ResizableContainer, height: number) => {
 diff --git a/firmware/host/modules/ui/components/face/jitome/geometry.ts b/firmware/host/modules/ui/components/face/jitome/geometry.ts
 index 69f55b3..496ba58 100644
 --- a/firmware/host/modules/ui/components/face/jitome/geometry.ts
@@ -497,17 +557,19 @@ index 69f55b3..496ba58 100644
          points[i + 1] = py
          if (px !== previous[i] || py !== previous[i + 1]) changed = true
 diff --git a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
-index ae66f14..252163b 100644
+index ae66f14..cecc3f4 100644
 --- a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
 +++ b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
-@@ -1,5 +1,6 @@
+@@ -1,6 +1,7 @@
  import { Outline } from 'commodetto/outline'
  import { type FaceSkinPalette, updateFaceSkinPalette } from 'face-skin'
+-import { copyFaceState, createFaceState, type FaceState } from 'face-state'
 +import config from 'mc/config'
- import { copyFaceState, createFaceState, type FaceState } from 'face-state'
++import { copyFaceState, createFaceState, type FaceState, faceMotionOverride } from 'face-state'
  import { JitomeGeometry, TOPOLOGY } from 'jitome-face/geometry'
  import { Container, type Container as PiuContainer, type Port as PiuPort, Port } from 'piu/MC'
-@@ -12,7 +13,17 @@ interface ReusableOutline extends Outline {
+ import type { Shape as PiuShape } from 'piu/shape'
+@@ -12,7 +13,24 @@ interface ReusableOutline extends Outline {
  }
  
  const OUTLINE_PARTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8]
@@ -515,6 +577,13 @@ index ae66f14..252163b 100644
 +// Sanny port: same tap/swipe split as FaceBehavior (behaviors/face): a
 +// face touch that travels farther than this is a swipe, not a tap.
 +const FACE_SWIPE_MIN_MOVEMENT = 24
++// Sanny port: same motion-reaction overrides as FaceBehavior (see
++// face-state): one gaze revolution per DIZZY_PERIOD_MS while the
++// dizzy override is active, and the whole face eases toward the
++// droop target at DROOP_SPEED_PX_PER_MS. The jitome geometry clamps
++// gaze to ±1, so the circle uses the full range.
++const DIZZY_PERIOD_MS = 700
++const DROOP_SPEED_PX_PER_MS = 0.008
 +// Sanny port: on targets with a configured face width (round panel), the
 +// canvas and the mouth baseline follow the same centre scale the geometry
 +// applies, so the mouth pivots around its remapped position. Other targets
@@ -526,7 +595,7 @@ index ae66f14..252163b 100644
  let reusableOutlineSupport: boolean | undefined
  
  /** Whether the active Moddable SDK can render the built-in Jitome face. */
-@@ -48,6 +59,10 @@ class JitomeBehavior extends Behavior {
+@@ -48,6 +66,12 @@ class JitomeBehavior extends Behavior {
    nextBlink = 2800
    blinkTime = -1
    lastTime = 0
@@ -534,10 +603,12 @@ index ae66f14..252163b 100644
 +  touchStartY = 0
 +  touchMaxMovement = 0
 +  touchTracking = false
++  droopOffset = 0
++  droopApplied = 0
    onCreate(content: PiuContainer) {
      content.interval = 33
    }
-@@ -113,8 +128,8 @@ class JitomeBehavior extends Behavior {
+@@ -113,8 +137,8 @@ class JitomeBehavior extends Behavior {
          shape = new Shape(null, {
            left: 0,
            top: lowerMouth ? MOUTH_BASELINE : 0,
@@ -548,7 +619,7 @@ index ae66f14..252163b 100644
          }) as PiuShape
        this.outlines.push(outline)
        if (lowerMouth) this.transformOutline(index)
-@@ -122,7 +137,7 @@ class JitomeBehavior extends Behavior {
+@@ -122,7 +146,7 @@ class JitomeBehavior extends Behavior {
        this.shapes.push(shape)
        content.add(shape)
      }
@@ -557,7 +628,50 @@ index ae66f14..252163b 100644
      content.add(this.invalidator)
      this.applySkin(content, updateFaceSkinPalette(null, this.desired))
    }
-@@ -228,15 +243,48 @@ class JitomeBehavior extends Behavior {
+@@ -165,6 +189,19 @@ class JitomeBehavior extends Behavior {
+     const dt = Math.max(0, Math.min(100, content.time - this.lastTime))
+     this.lastTime = content.time
+     this.elapsed += dt
++    // Sanny port: ease the whole-face droop toward the override
++    // target (see face-state), moving the container by the change.
++    const droopTarget = faceMotionOverride.droop
++    if (this.droopOffset !== droopTarget) {
++      const step = dt * DROOP_SPEED_PX_PER_MS
++      const delta = droopTarget - this.droopOffset
++      this.droopOffset += Math.abs(delta) <= step ? delta : Math.sign(delta) * step
++      const applied = Math.round(this.droopOffset)
++      if (applied !== this.droopApplied) {
++        content.moveBy(0, applied - this.droopApplied)
++        this.droopApplied = applied
++      }
++    }
+     let openness = 1
+     if (this.blinkTime < 0 && this.elapsed >= this.nextBlink) this.blinkTime = 0
+     if (this.blinkTime >= 0) {
+@@ -183,13 +220,18 @@ class JitomeBehavior extends Behavior {
+     const state = this.desired,
+       left = state.eyes.left,
+       right = state.eyes.right
++    // Sanny port: while the dizzy override is active, the gaze
++    // circles with the elapsed clock instead of following the
++    // desired gaze (which nothing ever moves off centre here).
++    const dizzy = faceMotionOverride.dizzy
++    const dizzyAngle = (this.elapsed * Math.PI * 2) / DIZZY_PERIOD_MS
+     const changed = this.geometry.update(
+       left.open * openness,
+       right.open * openness,
+-      left.gazeX,
+-      left.gazeY,
+-      right.gazeX,
+-      right.gazeY,
++      dizzy ? Math.cos(dizzyAngle) : left.gazeX,
++      dizzy ? Math.sin(dizzyAngle) : left.gazeY,
++      dizzy ? Math.cos(dizzyAngle) : right.gazeX,
++      dizzy ? Math.sin(dizzyAngle) : right.gazeY,
+       state.mouth.open,
+     )
+     for (let index = 0; index < OUTLINE_PARTS.length; index++)
+@@ -228,15 +270,48 @@ class JitomeBehavior extends Behavior {
      this.render(1)
      if (this.enabled && this.displayed) content.start()
    }
@@ -609,6 +723,129 @@ index ae66f14..252163b 100644
    behavior.attach(content)
    return { content }
  }
+diff --git a/firmware/host/modules/ui/components/face/parts/eye.ts b/firmware/host/modules/ui/components/face/parts/eye.ts
+index d4290ea..e0b0ca3 100644
+--- a/firmware/host/modules/ui/components/face/parts/eye.ts
++++ b/firmware/host/modules/ui/components/face/parts/eye.ts
+@@ -8,7 +8,14 @@ import {
+   type FaceState,
+   toPiuColorNumber,
+ } from 'face-state'
+-import { FULL_TURN, getFillSkin, quantizeUnit, rememberCachedValue, unitFromStep } from 'parts/shape-utils'
++import {
++  FULL_TURN,
++  getFillSkin,
++  getFillStrokeSkin,
++  quantizeUnit,
++  rememberCachedValue,
++  unitFromStep,
++} from 'parts/shape-utils'
+ import type { Container as PiuContainer, Skin as PiuSkin } from 'piu/MC'
+ import type { Shape as PiuShape } from 'piu/shape'
+ import { defineShapeTemplate } from 'template'
+@@ -35,6 +42,7 @@ type IrisOptions = {
+   r: number
+   left: number
+   top: number
++  side: FaceEyeKey
+ }
+ 
+ type EyelidOptions = {
+@@ -77,6 +85,41 @@ function getIrisFillOutline(shape: EyeShape, width: number, height: number, r: n
+   return rememberCachedValue(irisOutlineCache, key, outline)
+ }
+ 
++// Sanny port: spiral (dizzy) iris. While an eye's spiral phase is
++// active, the iris is drawn as an Archimedean spiral instead of a
++// filled circle. The outline is generated per quantized phase step
++// so the cache stays bounded (SPIRAL_PHASE_STEPS entries per size)
++// and the spiral appears to rotate as the phase advances.
++const SPIRAL_PHASE_STEPS = 24
++const SPIRAL_TURNS = 2
++const SPIRAL_SEGMENTS = 48
++
++let spiralOutlineCache: Map<string, Outline> | null = null
++
++function getSpiralOutline(width: number, height: number, step: number): Outline {
++  if (!spiralOutlineCache) spiralOutlineCache = new Map()
++  const key = `${width}:${height}:${step}`
++  const cached = spiralOutlineCache.get(key)
++  if (cached) return cached
++
++  const cx = width / 2
++  const cy = height / 2
++  const maxRadius = Math.max(1, Math.min(width, height) / 2 - 1)
++  const phase = (step / SPIRAL_PHASE_STEPS) * FULL_TURN
++  const path = new Outline.CanvasPath()
++  for (let i = 0; i <= SPIRAL_SEGMENTS; i++) {
++    const t = i / SPIRAL_SEGMENTS
++    const angle = phase + t * SPIRAL_TURNS * FULL_TURN
++    const radius = t * maxRadius
++    const x = cx + radius * Math.cos(angle)
++    const y = cy + radius * Math.sin(angle)
++    if (i === 0) path.moveTo(x, y)
++    else path.lineTo(x, y)
++  }
++  const outline = Outline.stroke(path, 2, Outline.LINECAP_ROUND)
++  return rememberCachedValue(spiralOutlineCache, key, outline)
++}
++
+ function getEyelidFillOutline(
+   width: number,
+   height: number,
+@@ -187,10 +230,14 @@ const Iris = defineShapeTemplate((opts: IrisOptions) => {
+     top: opts.top,
+     width: opts.width,
+     height: opts.height,
+-    skin: getFillSkin(DEFAULT_FACE_PRIMARY_COLOR),
++    // Fill+stroke so the same skin colours the spiral's stroke
++    // while the dizzy phase is active (the palette skin is already
++    // fill+stroke); without a stroke outline the stroke is inert.
++    skin: getFillStrokeSkin(DEFAULT_FACE_PRIMARY_COLOR),
+     Behavior: class extends Behavior {
+       #palette: FaceSkinPalette | null = null
+       #primary = DEFAULT_FACE_PRIMARY_COLOR
++      #spiralStep = -1
+ 
+       onCreate(shape: PositionedShape) {
+         shape.fillOutline = getIrisFillOutline(opts.shape, opts.width, opts.height, opts.r)
+@@ -203,11 +250,27 @@ const Iris = defineShapeTemplate((opts: IrisOptions) => {
+       }
+ 
+       onFaceState(shape: PositionedShape, face: FaceState) {
++        // Sanny port: while this eye's spiral phase is active (the
++        // dizzy reaction), draw the rotating spiral instead of the
++        // filled iris; when the phase clears, restore the iris.
++        const spiral = face.eyes[opts.side].spiral ?? -1
++        const step =
++          spiral < 0 ? -1 : Math.floor(((spiral % FULL_TURN) / FULL_TURN) * SPIRAL_PHASE_STEPS) % SPIRAL_PHASE_STEPS
++        if (step !== this.#spiralStep) {
++          this.#spiralStep = step
++          if (step < 0) {
++            shape.fillOutline = getIrisFillOutline(opts.shape, opts.width, opts.height, opts.r)
++            shape.strokeOutline = undefined
++          } else {
++            shape.fillOutline = undefined
++            shape.strokeOutline = getSpiralOutline(opts.width, opts.height, step)
++          }
++        }
+         if (this.#palette) return
+         const primary = toPiuColorNumber(face.theme.primary)
+         if (primary === this.#primary) return
+         this.#primary = primary
+-        shape.skin = getFillSkin(primary)
++        shape.skin = getFillStrokeSkin(primary)
+       }
+     },
+   }
+@@ -232,6 +295,7 @@ export const Eye = Container.template((opts: EyeOptions) => {
+     width: irisWidth,
+     height: irisHeight,
+     r: irisRadius,
++    side: opts.side,
+     left: irisBaseLeft,
+     top: irisBaseTop,
+   }) as PositionedContent
 diff --git a/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts b/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
 index 1808741..2e35b66 100644
 --- a/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
@@ -654,6 +891,146 @@ index 1808741..2e35b66 100644
        this.insert(glasses, mouth)
      } else this.add(glasses)
    }
+diff --git a/firmware/host/modules/ui/components/foundation/theme.ts b/firmware/host/modules/ui/components/foundation/theme.ts
+index 444033b..5cabab2 100644
+--- a/firmware/host/modules/ui/components/foundation/theme.ts
++++ b/firmware/host/modules/ui/components/foundation/theme.ts
+@@ -1,10 +1,13 @@
+ import { getLocalizationLanguage } from 'localization'
++// Sanny port: let the board select its physical viewport dimensions.
++import config from 'mc/config'
+ import type { Skin as PiuSkin, Style as PiuStyle } from 'piu/MC'
+ import { Skin, Style } from 'piu/MC'
+ 
+ export const UI = Object.freeze({
+-  screenWidth: 320,
+-  screenHeight: 240,
++  screenWidth: config.uiScreenWidth ?? 320,
++  screenHeight: config.uiScreenHeight ?? 240,
++  safeInset: config.uiSafeInset ?? 0,
+   headerHeight: 40,
+   touchTarget: 44,
+   radius: 6,
+@@ -48,7 +51,9 @@ let cached: FoundationStyles | null = null
+ let cachedFont = ''
+ 
+ export function uiFont(): string {
+-  return getLocalizationLanguage() === 'zh-CN' ? 'StackchanCJK-12' : 'k8x12-12'
++  const language = getLocalizationLanguage()
++  if (language === 'ja' && config.uiFontJa) return config.uiFontJa
++  return language === 'zh-CN' ? 'StackchanCJK-12' : 'k8x12-12'
+ }
+ 
+ export function uiStyles(): FoundationStyles {
+diff --git a/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts b/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
+index 2112bdc..dff4ae4 100644
+--- a/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
++++ b/firmware/host/modules/ui/components/status-bar/chat-status-bar.ts
+@@ -30,7 +30,8 @@ const batteryIconHeight = 16 * faceStatusScale
+ const batteryIconTop = (barHeight - batteryIconHeight) / 2
+ const batteryStatusIconLeft = batteryIconLeft + batteryIconWidth + 4
+ const clockWidth = 64 * faceStatusScale
+-const clockLeft = (UI.screenWidth - clockWidth) / 2
++// Sanny port: keep controls within the circular panel's accessible center.
++const clockLeft = (UI.screenWidth - UI.safeInset * 2 - clockWidth) / 2
+ const minimumValidTimeMs = 1672722071_000
+ const clockRefreshIntervalMs = 1000
+ const batteryRefreshIntervalMs = 60_000
+@@ -446,9 +447,9 @@ export const ChatStatusBar = Container.template((options: ChatStatusBarOptions =
+   return {
+     name: 'ChatStatusBar',
+     anchor: 'APP_BAR',
+-    left: 0,
+-    right: 0,
+-    top: 0,
++    left: UI.safeInset,
++    right: UI.safeInset,
++    top: UI.safeInset,
+     height: barHeight,
+     skin: skins.bar,
+     contents: [
+diff --git a/firmware/host/modules/ui/state/face-state.ts b/firmware/host/modules/ui/state/face-state.ts
+index 4970dfa..b7e03a6 100644
+--- a/firmware/host/modules/ui/state/face-state.ts
++++ b/firmware/host/modules/ui/state/face-state.ts
+@@ -44,6 +44,12 @@ export type EyeState = {
+   open: number
+   gazeX: number
+   gazeY: number
++  /**
++   * Sanny port: rotation phase (radians) of the spiral drawn in
++   * place of the iris while the dizzy reaction runs; -1 = off.
++   * Only the face behaviors write this, on their per-tick state.
++   */
++  spiral: number
+ }
+ 
+ export type EyesState = {
+@@ -73,8 +79,8 @@ export type FaceEyeKey = keyof EyesState
+ const DEFAULT_FACE_STATE: Readonly<FaceState> = {
+   mouth: { open: 0 },
+   eyes: {
+-    left: { open: 1, gazeX: 0, gazeY: 0 },
+-    right: { open: 1, gazeX: 0, gazeY: 0 },
++    left: { open: 1, gazeX: 0, gazeY: 0, spiral: -1 },
++    right: { open: 1, gazeX: 0, gazeY: 0, spiral: -1 },
+   },
+   breath: 1,
+   emotion: Emotion.NEUTRAL,
+@@ -139,10 +145,12 @@ export function copyFaceState(src: Readonly<FaceState>, dst: FaceState): void {
+   dst.eyes.left.open = src.eyes.left.open
+   dst.eyes.left.gazeX = src.eyes.left.gazeX
+   dst.eyes.left.gazeY = src.eyes.left.gazeY
++  dst.eyes.left.spiral = src.eyes.left.spiral
+ 
+   dst.eyes.right.open = src.eyes.right.open
+   dst.eyes.right.gazeX = src.eyes.right.gazeX
+   dst.eyes.right.gazeY = src.eyes.right.gazeY
++  dst.eyes.right.spiral = src.eyes.right.spiral
+ 
+   dst.breath = src.breath
+   dst.emotion = src.emotion
+@@ -168,9 +176,11 @@ export function faceStatesEqual(left: Readonly<FaceState>, right: Readonly<FaceS
+     left.eyes.left.open === right.eyes.left.open &&
+     left.eyes.left.gazeX === right.eyes.left.gazeX &&
+     left.eyes.left.gazeY === right.eyes.left.gazeY &&
++    left.eyes.left.spiral === right.eyes.left.spiral &&
+     left.eyes.right.open === right.eyes.right.open &&
+     left.eyes.right.gazeX === right.eyes.right.gazeX &&
+     left.eyes.right.gazeY === right.eyes.right.gazeY &&
++    left.eyes.right.spiral === right.eyes.right.spiral &&
+     left.breath === right.breath &&
+     left.emotion === right.emotion &&
+     colorEquals(left.theme.primary, right.theme.primary) &&
+@@ -221,3 +231,28 @@ export function toEmotionName(emotion: Emotion): EmotionName {
+ export function emotionFromName(value: string): Emotion | undefined {
+   return EmotionByName[value.toUpperCase()]
+ }
++
++// ---- Sanny port: motion-reaction overrides ----
++// Runtime overrides for the IMU motion reactions, written by the
++// platform behavior and consumed by the face behaviors on every
++// tick. This state module is the one module the platform overlay
++// and both face behaviors already share, so the overrides live here
++// instead of in a new module. `dizzy` spins both eyes' gaze in a
++// circle (the shake reaction); `droop` is the whole-face vertical
++// offset target in pixels, 0 being the resting position (the tilt
++// reaction). The behaviors ease the applied offset toward `droop`,
++// so writers only ever set the target. Both are visual only.
++export type FaceMotionOverride = {
++  dizzy: boolean
++  droop: number
++}
++
++export const faceMotionOverride: FaceMotionOverride = { dizzy: false, droop: 0 }
++
++export function setFaceDizzy(dizzy: boolean): void {
++  faceMotionOverride.dizzy = dizzy
++}
++
++export function setFaceDroop(droop: number): void {
++  faceMotionOverride.droop = Number.isFinite(droop) ? Math.max(0, droop) : 0
++}
 diff --git a/firmware/host/modules/ui/views/settings/settings-view.ts b/firmware/host/modules/ui/views/settings/settings-view.ts
 index f8bad9c..2506958 100644
 --- a/firmware/host/modules/ui/views/settings/settings-view.ts
@@ -730,48 +1107,67 @@ index f8bad9c..2506958 100644
          ),
        ],
      })
-diff --git a/firmware/host/modules/ui/application/app-controller.ts b/firmware/host/modules/ui/application/app-controller.ts
-index 2fa37d0..6f05413 100644
---- a/firmware/host/modules/ui/application/app-controller.ts
-+++ b/firmware/host/modules/ui/application/app-controller.ts
-@@ -56,6 +56,24 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
-   throw new TypeError('mini app create must return a Piu Container or MiniAppInstance')
+diff --git a/firmware/package.json b/firmware/package.json
+index 863270e..dc054e4 100644
+--- a/firmware/package.json
++++ b/firmware/package.json
+@@ -113,7 +113,10 @@
+     "test:avatar-dsl:groups:build": "node scripts/run-mcconfig.mjs -dn -i -m -p lin/m5stack -t build mods/examples/avatar-dsl/tests/manifest.groups.json",
+     "setup:webrtc": "node scripts/setup-webrtc.mjs",
+     "test:media-before-transport:build:cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32/m5stack_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\"",
+-    "test:media-before-transport:build:m5stackchan_cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32:./host/platforms/m5stackchan_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\""
++    "test:media-before-transport:build:m5stackchan_cores3": "node scripts/run-mcconfig.mjs -i -m -p esp32:./host/platforms/m5stackchan_cores3 -t build \"$PWD/host/app/manifest_media_before_transport.test.json\"",
++    "build:sanny": "node scripts/firmware.mjs build sanny",
++    "build:sanny:sim": "node scripts/run-mcconfig.mjs -m -p win -t build host/app/manifest_sanny_sim.json",
++    "test:sanny": "node --experimental-vm-modules --test host/platforms/sanny/*.test.mjs"
+   },
+   "type": "module",
+   "repository": {
+diff --git a/firmware/scripts/firmware.mjs b/firmware/scripts/firmware.mjs
+index 8456b49..deec036 100644
+--- a/firmware/scripts/firmware.mjs
++++ b/firmware/scripts/firmware.mjs
+@@ -284,7 +284,11 @@ function run(bin, binArgs, cwd = process.cwd()) {
+   }
+ 
+   ensureBuildOutputDirectory()
+-  const result = spawnSync(bin, binArgs, { cwd, env: subprocessEnvironment, stdio: 'inherit' })
++  // Windows SDK launchers are .bat files; invoke the underlying tool without a shell.
++  const windowsTool = process.platform === 'win32' && process.env.MODDABLE && ['mcconfig', 'mcrun', 'mcpack'].includes(bin)
++  const executable = windowsTool ? path.join(process.env.MODDABLE, 'build/bin/win/release/tools.exe') : bin
++  const executableArgs = windowsTool ? [bin, ...binArgs] : binArgs
++  const result = spawnSync(executable, executableArgs, { cwd, env: subprocessEnvironment, stdio: 'inherit' })
+   if (result.error) {
+     console.error(`[stack-chan] ${bin}を実行できませんでした: ${result.error.message}`)
+     console.error('[stack-chan] npm run setup と npm run doctor を確認してください。')
+diff --git a/firmware/scripts/lib/devices.mjs b/firmware/scripts/lib/devices.mjs
+index 4b72226..37b8ce1 100644
+--- a/firmware/scripts/lib/devices.mjs
++++ b/firmware/scripts/lib/devices.mjs
+@@ -1,4 +1,10 @@
+ export const devices = {
++  sanny: {
++    platform: './host/platforms/sanny',
++    manifest: './host/app/manifest_sanny.json',
++    label: 'Sanny Waveshare ESP32-S3-Touch-LCD-1.28 (no audio/servo)',
++    esptoolChip: 'esp32s3',
++  },
+   m5stackchan_cores3: {
+     platform: './host/platforms/m5stackchan_cores3',
+     manifest: './host/app/manifest_m5stackchan_cores3.json',
+diff --git a/firmware/scripts/run-mcconfig.mjs b/firmware/scripts/run-mcconfig.mjs
+index 595adbd..f4cbcf5 100644
+--- a/firmware/scripts/run-mcconfig.mjs
++++ b/firmware/scripts/run-mcconfig.mjs
+@@ -62,7 +62,10 @@ if (targetsM5StackChanCoreS3(args)) {
+     process.exit(1)
+   }
  }
- 
-+// Sanny port: a behavior can register a handler that runs when the face
-+// is tapped. Upstream only traces the tap; the sanny behavior uses this
-+// for the face-touch reaction (conversation mode is NOT toggled here).
-+let faceTouchHandler: (() => void) | null = null
-+
-+export function setFaceTouchHandler(handler: (() => void) | null): void {
-+  faceTouchHandler = handler
-+}
-+
-+// Sanny port: the same slot for a swipe across the face. The face
-+// behaviors bubble 'onFaceSwipe' for a drag (see behaviors/face), so
-+// a behavior can tell petting apart from a tap.
-+let faceSwipeHandler: (() => void) | null = null
-+
-+export function setFaceSwipeHandler(handler: (() => void) | null): void {
-+  faceSwipeHandler = handler
-+}
-+
- export class AppController extends Behavior {
-   #application: PiuApplication | null = null
-   #activeMiniApp: ActiveMiniApp | null = null
-@@ -266,9 +284,15 @@ export class AppController extends Behavior {
- 
-   onFaceTouch(): void {
-     trace('[AppController] onFaceTouch\n')
-+    faceTouchHandler?.()
-     this.#application?.distribute('onAppBarReveal')
-   }
- 
-+  onFaceSwipe(): void {
-+    trace('[AppController] onFaceSwipe\n')
-+    faceSwipeHandler?.()
-+  }
-+
-   onMiniAppLauncher(): void {
-     this.showMiniAppLauncher()
-   }
+-const result = spawnSync('mcconfig', [...moddableOutputArguments(), ...args], {
++const windowsTool = process.platform === 'win32' && process.env.MODDABLE
++const executable = windowsTool ? path.join(process.env.MODDABLE, 'build/bin/win/release/tools.exe') : 'mcconfig'
++const toolArgs = windowsTool ? ['mcconfig', ...moddableOutputArguments(), ...args] : [...moddableOutputArguments(), ...args]
++const result = spawnSync(executable, toolArgs, {
+   env: subprocessEnvironment,
+   stdio: 'inherit',
+ })

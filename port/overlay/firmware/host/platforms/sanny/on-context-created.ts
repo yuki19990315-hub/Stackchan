@@ -8,7 +8,7 @@ import Resource from 'Resource'
 import type HTTPClient from 'embedded:network/http/client'
 import type { HTTPClientProvider } from 'embedded:network/http/client'
 import { Emoticon } from 'effects/emoticon'
-import { Emotion } from 'face-state'
+import { Emotion, setFaceDizzy, setFaceDroop } from 'face-state'
 import type { Content as PiuContent } from 'piu/MC'
 import { createDataTransfer } from 'sanny/data-transfer'
 import { setFaceSwipeHandler, setFaceTouchHandler } from 'app-controller'
@@ -47,6 +47,16 @@ const CHAT_MAX_FAILURES = 2
 // upstream's touch-panel petting (TOUCH_PANEL_HAPPY_DURATION_MS in
 // the default behavior).
 const FACE_REACTION_DURATION_MS = 5000
+
+// ---- sanny motion reactions: shake = dizzy eyes, tilt = droop ----
+// How long the eyes keep spinning after a shake.
+const DIZZY_DURATION_MS = 3000
+// How far the whole face sinks (px) while the device lies tilted.
+// The face behaviors ease toward the target over ~2.5 s.
+const DROOP_OFFSET_PX = 20
+// The tilt state is polled, not event-driven (see the IMU handler
+// below), at this interval.
+const POSTURE_POLL_MS = 250
 
 // ---- sanny offline phrases: fixed lines spoken with no PC ----
 // Each entry is a WAV resource (11025 Hz mono 16-bit, see
@@ -879,17 +889,48 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         void dataTransfer.playMusic()
       },
     })
-    // Shake: the upstream behavior already starts robot.imu and maps
-    // a shake to a surprised (HOT) face, so chain onto its handler
-    // instead of replacing it. The sanny part only adds the sound:
-    // a random phrase, or a short tone blip when no phrase loads.
-    // The MotionRecognizer's own refractory period plus the busy
-    // flags keep one shake to one reaction.
+    // Motion reactions (see the constants at the top): the upstream
+    // behavior maps shake to HOT (sweat) and the fallen* postures to
+    // ANGRY, which is not what the user wants, so those events are
+    // NOT forwarded to the upstream handler:
+    // - shake: the eyes spin in a circle for DIZZY_DURATION_MS via
+    //   the face-state dizzy override (the face behaviors animate
+    //   the gaze), plus the sound reaction, which is unchanged: a
+    //   random phrase, or a short tone blip when no phrase loads.
+    // - fallen*: no emotion at all. The whole face slowly droops
+    //   while the device stays tilted instead (the poll below).
+    // - upsideDown is forwarded unchanged (SAD, as upstream).
+    // A shake can also make the recognizer report a fallen posture
+    // right after; because fallen* never reaches the upstream
+    // handler, ANGRY cannot appear during or after a shake either.
+    // The dizzy and droop reactions are visual only, so manner mode
+    // needs no gate for them; the shake phrase keeps its own gates.
+    // The reactions compose with the face-touch heart reaction:
+    // that one owns the emotion and its restore timer, while dizzy
+    // owns the gaze and droop owns the face position, so none of
+    // them can clobber another's restore.
+    let dizzyTimer: ReturnType<typeof Timer.set> | undefined
+    let dizzyActive = false
+    const startDizzy = () => {
+      dizzyActive = true
+      setFaceDizzy(true)
+      if (dizzyTimer) Timer.clear(dizzyTimer)
+      dizzyTimer = Timer.set(() => {
+        dizzyTimer = undefined
+        dizzyActive = false
+        setFaceDizzy(false)
+      }, DIZZY_DURATION_MS)
+    }
     if (robot.imu != null) {
-      const upstreamImuHandler = robot.imu.onEvent
-      robot.imu.onEvent = (event) => {
-        upstreamImuHandler?.(event)
+      const imu = robot.imu
+      const upstreamImuHandler = imu.onEvent
+      imu.onEvent = (event) => {
+        if (event.motion === 'upsideDown') {
+          upstreamImuHandler?.(event)
+          return
+        }
         if (event.motion !== 'shake') return
+        startDizzy()
         void (async () => {
           if (chatModeOn || offlineChatModeOn || phraseBusy || melodyBusy) return
           const said = await playRandomPhrase()
@@ -907,6 +948,24 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
           }
         })()
       }
+      // Tilt (droop) is state-driven, not event-driven: posture
+      // events fire only on transitions, and returning upright
+      // fires none, so an event handler cannot know the device is
+      // still tilted — or upright again. Poll the recognizer's
+      // current posture (the sanny patch exposes it on the IMU) and
+      // set the droop target; the face behaviors ease the face
+      // down while a fallen posture lasts and back up when it ends.
+      // While the dizzy reaction runs, the droop stays at rest so a
+      // shake that ends in a tilt spins first and sinks after.
+      Timer.repeat(() => {
+        const posture = imu.posture
+        const tilted =
+          posture === 'fallenForward' ||
+          posture === 'fallenBackward' ||
+          posture === 'fallenLeft' ||
+          posture === 'fallenRight'
+        setFaceDroop(tilted && !dizzyActive ? DROOP_OFFSET_PX : 0)
+      }, POSTURE_POLL_MS)
     }
   }
   if (config.sannyAudioProbe) {

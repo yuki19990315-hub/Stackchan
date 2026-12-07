@@ -16,7 +16,7 @@ async function setup(enabled, onBoot=enabled) {
     'headers':{default:class Headers{}},
     'Resource':{default:class Resource{}},
     'effects/emoticon':{Emoticon:class Emoticon{}},
-    'face-state':{Emotion:{NEUTRAL:0,ANGRY:1,SAD:2,HAPPY:3,SLEEPY:4,DOUBTFUL:5,COLD:6,HOT:7}},
+    'face-state':{Emotion:{NEUTRAL:0,ANGRY:1,SAD:2,HAPPY:3,SLEEPY:4,DOUBTFUL:5,COLD:6,HOT:7},setFaceDizzy(){},setFaceDroop(){}},
     'app-controller':{setFaceTouchHandler(){},setFaceSwipeHandler(){}},
     'sanny/data-transfer':{createDataTransfer(){return {toggleServer(){},togglePhotoFace(){},playMusic(){}}}},
     'sanny/audio-probe':{default(level){levels.push(level);return {ok:1,peakLeft:0,peakRight:994}}},
