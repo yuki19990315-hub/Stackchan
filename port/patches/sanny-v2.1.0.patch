@@ -103,10 +103,10 @@ index f58cc97..dadad5c 100644
 -export { type IMUSample, type IMUVector3, MotionRecognizer, type MotionType }
 +export { type IMUSample, type IMUVector3, MotionRecognizer, type MotionType, type Posture }
 diff --git a/firmware/host/modules/ui/application/app-controller.ts b/firmware/host/modules/ui/application/app-controller.ts
-index 2fa37d0..6f05413 100644
+index 2fa37d0..d0d4dba 100644
 --- a/firmware/host/modules/ui/application/app-controller.ts
 +++ b/firmware/host/modules/ui/application/app-controller.ts
-@@ -56,6 +56,24 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
+@@ -56,6 +56,34 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
    throw new TypeError('mini app create must return a Piu Container or MiniAppInstance')
  }
  
@@ -128,25 +128,40 @@ index 2fa37d0..6f05413 100644
 +  faceSwipeHandler = handler
 +}
 +
++// Sanny port: upstream reveals the app bar (clock) on every face tap,
++// which pops it up far too easily while the face is being petted. Only
++// a triple tap reveals it now: taps landing within 600 ms of the
++// previous tap count up, and the third one distributes the reveal.
++// The face-touch handler above still runs on every single tap.
++const APP_BAR_REVEAL_TAP_COUNT = 3
++const APP_BAR_REVEAL_TAP_WINDOW_MS = 600
++let faceTapCount = 0
++let lastFaceTapTime = 0
++
  export class AppController extends Behavior {
    #application: PiuApplication | null = null
    #activeMiniApp: ActiveMiniApp | null = null
-@@ -266,9 +284,15 @@ export class AppController extends Behavior {
+@@ -266,7 +294,19 @@ export class AppController extends Behavior {
  
    onFaceTouch(): void {
      trace('[AppController] onFaceTouch\n')
+-    this.#application?.distribute('onAppBarReveal')
 +    faceTouchHandler?.()
-     this.#application?.distribute('onAppBarReveal')
-   }
- 
++    const now = Date.now()
++    faceTapCount = now - lastFaceTapTime <= APP_BAR_REVEAL_TAP_WINDOW_MS ? faceTapCount + 1 : 1
++    lastFaceTapTime = now
++    if (faceTapCount >= APP_BAR_REVEAL_TAP_COUNT) {
++      faceTapCount = 0
++      this.#application?.distribute('onAppBarReveal')
++    }
++  }
++
 +  onFaceSwipe(): void {
 +    trace('[AppController] onFaceSwipe\n')
 +    faceSwipeHandler?.()
-+  }
-+
-   onMiniAppLauncher(): void {
-     this.showMiniAppLauncher()
    }
+ 
+   onMiniAppLauncher(): void {
 diff --git a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts b/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
 index 5c760a2..a2ac0a3 100644
 --- a/firmware/host/modules/ui/components/bubble/multirow-balloon.ts
