@@ -164,6 +164,7 @@ index 595adbd..f4cbcf5 100644
    stdio: 'inherit',
  })
 diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmware/host/modules/ui/components/face/behaviors/face.ts
+index 1d5b27a..e553c38 100644
 --- a/firmware/host/modules/ui/components/face/behaviors/face.ts
 +++ b/firmware/host/modules/ui/components/face/behaviors/face.ts
 @@ -1,3 +1,5 @@
@@ -172,7 +173,80 @@ diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmwa
  import type { FaceSkinPalette } from 'face-skin'
  import {
    copyFaceState,
-@@ -221,10 +223,16 @@
+@@ -45,6 +47,11 @@ type FaceBehaviorOptions = {
+   intervalMs?: number
+ }
+ 
++// Sanny port: a face touch that travels farther than this (in face
++// coordinates) is a swipe (a petting drag), not a tap. Upstream only
++// surfaces a touch-ended event, so the two were indistinguishable.
++const FACE_SWIPE_MIN_MOVEMENT = 24
++
+ export class FaceBehavior extends Behavior {
+   #current: FaceState
+   #desired: FaceState
+@@ -58,6 +65,10 @@ export class FaceBehavior extends Behavior {
+   #skinPalette: FaceSkinPalette | null
+   #breathPixels: number
+   #breathOffset: number
++  #touchStartX: number
++  #touchStartY: number
++  #touchMaxMovement: number
++  #touchTracking: boolean
+ 
+   constructor({ motions, intervalMs }: FaceBehaviorOptions) {
+     super()
+@@ -77,6 +88,10 @@ export class FaceBehavior extends Behavior {
+     this.#skinPalette = null
+     this.#breathPixels = 6
+     this.#breathOffset = 0
++    this.#touchStartX = 0
++    this.#touchStartY = 0
++    this.#touchMaxMovement = 0
++    this.#touchTracking = false
+     this.intervalMs = intervalMs ?? 33
+   }
+ 
+@@ -137,8 +152,36 @@ export class FaceBehavior extends Behavior {
+     this.distributeFaceState(container)
+   }
+ 
+-  onTouchEnded(container: PiuContainer) {
+-    container.bubble('onFaceTouch')
++  // Sanny port: track the gesture so a tap and a swipe can be told
++  // apart when the touch ends. A touch that stayed in place bubbles
++  // the upstream 'onFaceTouch'; a drag across the face bubbles
++  // 'onFaceSwipe' instead, so a swipe never also counts as a tap.
++  onTouchBegan(_container: PiuContainer, _id: number, x: number, y: number) {
++    this.#touchTracking = true
++    this.#touchStartX = x
++    this.#touchStartY = y
++    this.#touchMaxMovement = 0
++  }
++
++  onTouchMoved(_container: PiuContainer, _id: number, x: number, y: number) {
++    if (!this.#touchTracking) return
++    const dx = x - this.#touchStartX
++    const dy = y - this.#touchStartY
++    const movement = Math.sqrt(dx * dx + dy * dy)
++    if (movement > this.#touchMaxMovement) this.#touchMaxMovement = movement
++  }
++
++  onTouchEnded(container: PiuContainer, _id: number, x: number, y: number) {
++    if (this.#touchTracking) {
++      const dx = x - this.#touchStartX
++      const dy = y - this.#touchStartY
++      const movement = Math.sqrt(dx * dx + dy * dy)
++      if (movement > this.#touchMaxMovement) this.#touchMaxMovement = movement
++    }
++    this.#touchTracking = false
++    const swiped = this.#touchMaxMovement > FACE_SWIPE_MIN_MOVEMENT
++    this.#touchMaxMovement = 0
++    container.bubble(swiped ? 'onFaceSwipe' : 'onFaceTouch')
+   }
+ 
+   getBaseCoordinates(container: PiuContainer): { left: number; top: number } {
+@@ -221,11 +264,17 @@ export class FaceBehavior extends Behavior {
    }
  }
  
@@ -183,16 +257,17 @@ diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmwa
 +const DEFAULT_FACE_TOP = config.faceTop ?? 60
 +const DEFAULT_FACE_WIDTH = config.faceWidth ?? 200
  const DEFAULT_FACE_HEIGHT = 120
-+
+ 
 +// Fit the physical circular panel by placing unchanged official parts closer together.
 +// A missing board setting preserves the upstream coordinates, including custom faces.
 +function faceX(x: number, width = DEFAULT_FACE_WIDTH): number {
 +  return config.faceWidth === undefined ? x : Math.round(x * width / 200)
 +}
- 
++
  function resolveFaceBaseParams(data: FaceBaseParams, it?: FaceBaseParams): FaceBaseParams {
    return {
-@@ -271,9 +279,9 @@
+     ...data,
+@@ -271,9 +320,9 @@ export const SimpleFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
      width,
      height,
      contents: [
@@ -205,7 +280,7 @@ diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmwa
      ],
    }
  })
-@@ -303,9 +311,9 @@
+@@ -303,9 +352,9 @@ export const RelaxedFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParam
    height: $.height ?? DEFAULT_FACE_HEIGHT,
    motions: $.motions ?? [createBreathMotion({ duration: 6000 })],
    contents: [
@@ -218,7 +293,7 @@ diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmwa
    ],
  }))
  
-@@ -321,24 +329,24 @@
+@@ -321,24 +370,24 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
      width,
      height,
      contents: [
@@ -248,7 +323,7 @@ diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmwa
          cy: mouthCy,
          maxWidth: 70,
          maxHeight: 32,
-@@ -346,7 +354,7 @@
+@@ -346,7 +395,7 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
          canvasHeight: height,
        }),
        new DogNose({
@@ -257,7 +332,7 @@ diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmwa
          cy: mouthCy,
          canvasWidth: width,
          canvasHeight: height,
-@@ -366,9 +374,9 @@
+@@ -366,9 +415,9 @@ export const ImageFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
      width,
      height,
      contents: [
@@ -422,7 +497,7 @@ index 69f55b3..496ba58 100644
          points[i + 1] = py
          if (px !== previous[i] || py !== previous[i + 1]) changed = true
 diff --git a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
-index ae66f14..113ac33 100644
+index ae66f14..252163b 100644
 --- a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
 +++ b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
 @@ -1,5 +1,6 @@
@@ -432,11 +507,14 @@ index ae66f14..113ac33 100644
  import { copyFaceState, createFaceState, type FaceState } from 'face-state'
  import { JitomeGeometry, TOPOLOGY } from 'jitome-face/geometry'
  import { Container, type Container as PiuContainer, type Port as PiuPort, Port } from 'piu/MC'
-@@ -12,7 +13,14 @@ interface ReusableOutline extends Outline {
+@@ -12,7 +13,17 @@ interface ReusableOutline extends Outline {
  }
  
  const OUTLINE_PARTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8]
 -const MOUTH_BASELINE = 189
++// Sanny port: same tap/swipe split as FaceBehavior (behaviors/face): a
++// face touch that travels farther than this is a swipe, not a tap.
++const FACE_SWIPE_MIN_MOVEMENT = 24
 +// Sanny port: on targets with a configured face width (round panel), the
 +// canvas and the mouth baseline follow the same centre scale the geometry
 +// applies, so the mouth pivots around its remapped position. Other targets
@@ -448,7 +526,18 @@ index ae66f14..113ac33 100644
  let reusableOutlineSupport: boolean | undefined
  
  /** Whether the active Moddable SDK can render the built-in Jitome face. */
-@@ -113,8 +121,8 @@ class JitomeBehavior extends Behavior {
+@@ -48,6 +59,10 @@ class JitomeBehavior extends Behavior {
+   nextBlink = 2800
+   blinkTime = -1
+   lastTime = 0
++  touchStartX = 0
++  touchStartY = 0
++  touchMaxMovement = 0
++  touchTracking = false
+   onCreate(content: PiuContainer) {
+     content.interval = 33
+   }
+@@ -113,8 +128,8 @@ class JitomeBehavior extends Behavior {
          shape = new Shape(null, {
            left: 0,
            top: lowerMouth ? MOUTH_BASELINE : 0,
@@ -459,7 +548,7 @@ index ae66f14..113ac33 100644
          }) as PiuShape
        this.outlines.push(outline)
        if (lowerMouth) this.transformOutline(index)
-@@ -122,7 +130,7 @@ class JitomeBehavior extends Behavior {
+@@ -122,7 +137,7 @@ class JitomeBehavior extends Behavior {
        this.shapes.push(shape)
        content.add(shape)
      }
@@ -468,7 +557,42 @@ index ae66f14..113ac33 100644
      content.add(this.invalidator)
      this.applySkin(content, updateFaceSkinPalette(null, this.desired))
    }
-@@ -236,7 +244,15 @@ class JitomeBehavior extends Behavior {
+@@ -228,15 +243,48 @@ class JitomeBehavior extends Behavior {
+     this.render(1)
+     if (this.enabled && this.displayed) content.start()
+   }
+-  onTouchEnded(content: PiuContainer) {
+-    content.bubble('onFaceTouch')
++  // Sanny port: same gesture split as FaceBehavior — a touch that
++  // stayed in place bubbles 'onFaceTouch'; a drag bubbles
++  // 'onFaceSwipe' instead, so a swipe never also counts as a tap.
++  onTouchBegan(_content: PiuContainer, _id: number, x: number, y: number) {
++    this.touchTracking = true
++    this.touchStartX = x
++    this.touchStartY = y
++    this.touchMaxMovement = 0
++  }
++  onTouchMoved(_content: PiuContainer, _id: number, x: number, y: number) {
++    if (!this.touchTracking) return
++    const dx = x - this.touchStartX
++    const dy = y - this.touchStartY
++    const movement = Math.sqrt(dx * dx + dy * dy)
++    if (movement > this.touchMaxMovement) this.touchMaxMovement = movement
++  }
++  onTouchEnded(content: PiuContainer, _id: number, x: number, y: number) {
++    if (this.touchTracking) {
++      const dx = x - this.touchStartX
++      const dy = y - this.touchStartY
++      const movement = Math.sqrt(dx * dx + dy * dy)
++      if (movement > this.touchMaxMovement) this.touchMaxMovement = movement
++    }
++    this.touchTracking = false
++    const swiped = this.touchMaxMovement > FACE_SWIPE_MIN_MOVEMENT
++    this.touchMaxMovement = 0
++    content.bubble(swiped ? 'onFaceSwipe' : 'onFaceTouch')
+   }
+ }
+ /** CoreS3 320x240 face matching the approved preview. No lower eyelid or body motion. */
  export function createJitomeFace(): { readonly content: PiuContainer } {
    if (!isJitomeFaceSupported()) throw new Error('JitomeFace requires Moddable SDK 9.5.0 or later')
    const behavior = new JitomeBehavior()
@@ -607,26 +731,35 @@ index f8bad9c..2506958 100644
        ],
      })
 diff --git a/firmware/host/modules/ui/application/app-controller.ts b/firmware/host/modules/ui/application/app-controller.ts
-index 2fa37d0..4b1c5ba 100644
+index 2fa37d0..6f05413 100644
 --- a/firmware/host/modules/ui/application/app-controller.ts
 +++ b/firmware/host/modules/ui/application/app-controller.ts
-@@ -56,6 +56,15 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
+@@ -56,6 +56,24 @@ function unwrapMiniAppInstance(created: PiuContainer | MiniAppInstance): MiniApp
    throw new TypeError('mini app create must return a Piu Container or MiniAppInstance')
  }
  
 +// Sanny port: a behavior can register a handler that runs when the face
-+// is tapped. Upstream only traces the tap; the sanny conversation mode
-+// uses this to toggle listening on/off from the face itself.
++// is tapped. Upstream only traces the tap; the sanny behavior uses this
++// for the face-touch reaction (conversation mode is NOT toggled here).
 +let faceTouchHandler: (() => void) | null = null
 +
 +export function setFaceTouchHandler(handler: (() => void) | null): void {
 +  faceTouchHandler = handler
 +}
 +
++// Sanny port: the same slot for a swipe across the face. The face
++// behaviors bubble 'onFaceSwipe' for a drag (see behaviors/face), so
++// a behavior can tell petting apart from a tap.
++let faceSwipeHandler: (() => void) | null = null
++
++export function setFaceSwipeHandler(handler: (() => void) | null): void {
++  faceSwipeHandler = handler
++}
++
  export class AppController extends Behavior {
    #application: PiuApplication | null = null
    #activeMiniApp: ActiveMiniApp | null = null
-@@ -266,6 +275,7 @@ export class AppController extends Behavior {
+@@ -266,9 +284,15 @@ export class AppController extends Behavior {
  
    onFaceTouch(): void {
      trace('[AppController] onFaceTouch\n')
@@ -634,3 +767,11 @@ index 2fa37d0..4b1c5ba 100644
      this.#application?.distribute('onAppBarReveal')
    }
  
++  onFaceSwipe(): void {
++    trace('[AppController] onFaceSwipe\n')
++    faceSwipeHandler?.()
++  }
++
+   onMiniAppLauncher(): void {
+     this.showMiniAppLauncher()
+   }

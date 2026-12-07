@@ -7,10 +7,11 @@ import Headers from 'headers'
 import Resource from 'Resource'
 import type HTTPClient from 'embedded:network/http/client'
 import type { HTTPClientProvider } from 'embedded:network/http/client'
-import runAudioProbe from 'sanny/audio-probe'
+import { Emoticon } from 'effects/emoticon'
+import { Emotion } from 'face-state'
+import type { Content as PiuContent } from 'piu/MC'
 import { createDataTransfer } from 'sanny/data-transfer'
-import { startMicCheck } from 'sanny/mic-meter'
-import { setFaceTouchHandler } from 'app-controller'
+import { setFaceSwipeHandler, setFaceTouchHandler } from 'app-controller'
 
 declare const device: {
   network: {
@@ -21,12 +22,11 @@ declare const device: {
 }
 
 // ---- sanny chat: conversation mode via the PC chat server ----
-// The drawer button "会話モード" and a tap on the face both toggle a
-// hands-free conversation loop (the face tap reaches here through the
-// sanny patch's setFaceTouchHandler in app-controller.ts; upstream only
-// traces the tap): listen in 1 s chunks; ~1 s of silence after speech
-// sends the recording, and ~2 s of silence with no speech turns the
-// mode off by itself.
+// The drawer button "会話モード" toggles a hands-free conversation
+// loop (it is the only conversation toggle — a face tap no longer
+// switches modes; see the face-touch reaction below): listen in 1 s
+// chunks; ~1 s of silence after speech sends the recording, and
+// ~2 s of silence with no speech turns the mode off by itself.
 // -> POST the WAV to the PC chat server
 // (~/workspace/stackchan-chat-server/server.py, http://192.168.0.81:50022/chat)
 // -> play the reply WAV with RMS-driven mouth animation, show the reply
@@ -43,6 +43,10 @@ const CHAT_SILENCE_TO_OFF = 2
 const CHAT_MOUTH_WINDOW_MS = 100
 const CHAT_SPEECH_LEVEL = 0.12
 const CHAT_MAX_FAILURES = 2
+// How long the face-touch heart reaction stays up. The same 5 s as
+// upstream's touch-panel petting (TOUCH_PANEL_HAPPY_DURATION_MS in
+// the default behavior).
+const FACE_REACTION_DURATION_MS = 5000
 
 // ---- sanny offline phrases: fixed lines spoken with no PC ----
 // Each entry is a WAV resource (11025 Hz mono 16-bit, see
@@ -317,8 +321,7 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
   // still works: balloons show what would have been said or played,
   // the face keeps moving, and listening/recording still runs.
   // In-memory only — a reboot turns it off again. Declared here,
-  // at function scope, so both the audio block and the audio-probe
-  // block below can read it.
+  // at function scope, so every audio path below can read it.
   let mannerModeOn = false
   if (!config.sannyAudioDisabled) {
     // TTS (robot.audio.say) is the one audio path the overlay does
@@ -627,9 +630,44 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       icon: 'microphone',
       callback: toggleChatMode,
     })
-    // A tap on the face toggles the same mode, so the drawer does not
-    // have to be opened first.
-    setFaceTouchHandler(toggleChatMode)
+    // Face touch is communication, not a mode switch: conversation
+    // mode is toggled only from the drawer button above. A tap on
+    // the face and a swipe across it (petting) both get the heart
+    // reaction — HAPPY with the heart emoticon for 5 s. This reuses
+    // the building blocks of upstream's touch-panel petting
+    // (setEmotion(HAPPY) plus the 'heart' Emoticon effect, which is
+    // keyed 'emotion' so it replaces — and is replaced — cleanly,
+    // and a 5 s restore) because upstream's petting itself is
+    // driven by the head touch panel (Si12T), which this board does
+    // not have, so it can never fire here. The sanny patch splits
+    // the gesture in the face behaviors: a touch that stayed in
+    // place reaches here through setFaceTouchHandler, a drag
+    // through setFaceSwipeHandler, and a swipe never also fires the
+    // tap. One gesture restarts the reaction and its restore timer,
+    // so a tap fires it exactly once and repeated petting just
+    // extends it. The restore goes to NEUTRAL, the resting emotion:
+    // the runtime exposes no current-emotion getter to save.
+    // The reaction is visual only — no audio — so manner mode
+    // needs no gate here.
+    let faceReactionTimer: ReturnType<typeof Timer.set> | undefined
+    let faceReactionEffect: PiuContent | null = null
+    const reactToFaceTouch = () => {
+      robot.face.setEmotion(Emotion.HAPPY)
+      if (faceReactionEffect) robot.ui.removeEffect(faceReactionEffect)
+      faceReactionEffect = new Emoticon({ key: 'heart', name: 'emotion' })
+      robot.ui.addEffect(faceReactionEffect)
+      if (faceReactionTimer) Timer.clear(faceReactionTimer)
+      faceReactionTimer = Timer.set(() => {
+        faceReactionTimer = undefined
+        if (faceReactionEffect) {
+          robot.ui.removeEffect(faceReactionEffect)
+          faceReactionEffect = null
+        }
+        robot.face.setEmotion(Emotion.NEUTRAL)
+      }, FACE_REACTION_DURATION_MS)
+    }
+    setFaceTouchHandler(reactToFaceTouch)
+    setFaceSwipeHandler(reactToFaceTouch)
 
     // ---- sanny offline fun: phrases, melodies, shake (no PC) ----
     // These run on the device alone. They never touch the chat server,
@@ -872,53 +910,17 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     }
   }
   if (config.sannyAudioProbe) {
-    let busy = false
-    let testLevel = 4096
-    let dismissMeter: (() => void) | undefined
-    const probe = (level: number) => {
-      if (busy) return
-      // Manner mode: the probe plays test tones by design, so it
-      // does not run while silent; the button says so instead.
-      if (mannerModeOn) {
-        robot.ui.closeDrawer()
-        robot.showBalloon('マナーモード中')
-        Timer.set(() => robot.hideBalloon(), 2000)
-        return
-      }
-      dismissMeter?.()
-      busy = true
-      robot.ui.closeDrawer()
-      try {
-        const result = runAudioProbe(level)
-        trace(`[SannyAudioProbe] ${JSON.stringify(result)}\n`)
-        robot.showBalloon(result.ok ? `入力 ${Math.max(result.peakLeft, result.peakRight)}` : '音声テスト失敗')
-        Timer.set(() => robot.hideBalloon(), 2500)
-      } catch (error) {
-        trace(`[SannyAudioProbe] error ${String(error)}\n`)
-      } finally { busy = false }
-    }
-    robot.drawer.addDrawerButton({key:'sannyAudioProbe',label:'音声テスト',icon:'play',callback:()=>probe(testLevel)})
-    robot.drawer.addDrawerButton({key:'sannyMicProbe',label:'マイク確認',icon:'microphone',callback:()=>{
-      if(busy) return
-      dismissMeter?.()
-      busy=true
-      try {dismissMeter=startMicCheck(robot,()=>{busy=false})}
-      catch(error){busy=false;trace(`[SannyMicMeter] setup error ${String(error)}\n`);robot.showBalloon('マイク確認失敗')}
-    }})
-    robot.drawer.addDrawerButton({
-      key:'sannyProbeLevel',label:'テスト音量',kind:'choice',value:String(testLevel),
-      options:[{value:'1024',label:'小さめ'},{value:'2048',label:'中'},{value:'4096',label:'大きめ'}],
-      callback:(_target,value)=>{const next=Number(value);if([1024,2048,4096].includes(next)) testLevel=next},
-    })
+    // Balloon preview only. The audio-probe (音声テスト) and
+    // mic-check (マイク確認) drawer buttons were removed by user
+    // request (2026-12-07), along with the probe-level choice and
+    // the boot-time probe; the audio-probe and mic-meter modules
+    // stay in the tree but nothing registers them anymore.
     const preview = () => {
-      if(busy) return
-      dismissMeter?.()
       robot.ui.closeDrawer()
       robot.showBalloon('文字を確認\nしています')
-      Timer.set(()=>robot.hideBalloon(),6000)
+      Timer.set(() => robot.hideBalloon(), 6000)
     }
-    robot.drawer.addDrawerButton({key:'sannyBalloonPreview',label:'吹き出し確認',callback:preview})
-    if (config.sannyAudioProbeOnBoot) Timer.set(()=>probe(testLevel), 5000)
-    if (config.sannyBalloonPreviewOnBoot) Timer.set(preview,2500)
+    robot.drawer.addDrawerButton({ key: 'sannyBalloonPreview', label: '吹き出し確認', callback: preview })
+    if (config.sannyBalloonPreviewOnBoot) Timer.set(preview, 2500)
   }
 }
