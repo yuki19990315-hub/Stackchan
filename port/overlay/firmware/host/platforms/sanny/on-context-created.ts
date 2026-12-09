@@ -61,6 +61,12 @@ const POSTURE_POLL_MS = 250
 // upstream's motion reactions (MOTION_DETECT_COLD_DURATION_MS in
 // the default behavior) and the face-touch heart reaction.
 const UPSIDE_DOWN_DURATION_MS = 5000
+// How long the impact (knock) burst marker stays at the screen
+// edge. The impact phrase keeps playing after it is gone; the
+// marker is just the visual "bang".
+const IMPACT_MARKER_MS = 1000
+// Edge length (px) of the square impact burst marker.
+const IMPACT_MARKER_SIZE = 56
 
 // ---- sanny offline phrases: fixed lines spoken with no PC ----
 // Each entry is a WAV resource (11025 Hz mono 16-bit, see
@@ -78,6 +84,32 @@ const SANNY_PHRASES: { file: string; text: string }[] = [
   { file: 'asobo.wav', text: 'あそぼ！' },
   { file: 'nemui.wav', text: 'ねむい…' },
   { file: 'ganbatte.wav', text: 'がんばってね' },
+]
+
+// ---- sanny dizzy phrases: lines for the shake reaction only ----
+// A dedicated set (see dizzy/README.md), separate from
+// SANNY_PHRASES: a shake should be answered with a dizzy line,
+// not a generic greeting. Same format (11025 Hz mono 16-bit WAVs
+// in dizzy/, VOICEVOX speaker 1).
+const SANNY_DIZZY_PHRASES: { file: string; text: string }[] = [
+  { file: 'dizzy1.wav', text: '目が回る〜' },
+  { file: 'dizzy2.wav', text: 'ふらふらする〜' },
+  { file: 'dizzy3.wav', text: 'うぇ〜、気持ち悪い…' },
+  { file: 'dizzy4.wav', text: '止めて〜、回ってる〜' },
+  { file: 'dizzy5.wav', text: '星が見える…' },
+  { file: 'dizzy6.wav', text: '世界が回ってる〜' },
+]
+
+// ---- sanny impact phrases: lines for the knock reaction only ----
+// Played with the burst marker when the IMU layer reports an
+// impact (see impact/README.md). Same format (11025 Hz mono
+// 16-bit WAVs in impact/, VOICEVOX speaker 1).
+const SANNY_IMPACT_PHRASES: { file: string; text: string }[] = [
+  { file: 'impact1.wav', text: 'いてっ！' },
+  { file: 'impact2.wav', text: 'いたたた…' },
+  { file: 'impact3.wav', text: 'うわっ！' },
+  { file: 'impact4.wav', text: 'ぶつけたぁ…' },
+  { file: 'impact5.wav', text: 'いてっ！何するんだよォ' },
 ]
 
 // ---- sanny melodies: short tunes on robot.tone() ----
@@ -711,6 +743,23 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         void playRandomPhrase()
       },
     })
+    // Dizzy phrases: the shake reaction's dedicated lines (see
+    // SANNY_DIZZY_PHRASES). Same busy/mode gates as
+    // playRandomPhrase — it takes the same phraseBusy flag, so a
+    // generic phrase and a dizzy line can never overlap — but no
+    // drawer to close: a shake is not a drawer action.
+    const playRandomDizzyPhrase = async (): Promise<boolean> => {
+      if (phraseBusy || chatModeOn || offlineChatModeOn) return false
+      phraseBusy = true
+      try {
+        return await playRandomWavFromList(SANNY_DIZZY_PHRASES)
+      } catch (error) {
+        trace(`[SannyDizzy] error ${String(error)}\n`)
+        return false
+      } finally {
+        phraseBusy = false
+      }
+    }
     // Melodies: one random tune as a WAV (see melodies/README.md).
     const playRandomMelody = async (): Promise<void> => {
       if (melodyBusy || chatModeOn || offlineChatModeOn) return
@@ -899,8 +948,9 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     // NOT forwarded to the upstream handler:
     // - shake: the eyes spin in a circle for DIZZY_DURATION_MS via
     //   the face-state dizzy override (the face behaviors animate
-    //   the gaze), plus the sound reaction, which is unchanged: a
-    //   random phrase, or a short tone blip when no phrase loads.
+    //   the gaze and the chicks), plus the sound reaction: a random
+    //   DIZZY phrase (its own set, not the generic phrases), or a
+    //   short tone blip when no phrase loads.
     // - fallen*: no emotion at all. The whole face slowly droops
     //   while the device stays tilted instead (the poll below).
     // - upsideDown: SAD for UPSIDE_DOWN_DURATION_MS, handled here
@@ -959,7 +1009,7 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         startDizzy()
         void (async () => {
           if (chatModeOn || offlineChatModeOn || phraseBusy || melodyBusy) return
-          const said = await playRandomPhrase()
+          const said = await playRandomDizzyPhrase()
           // Manner mode: no fallback beeps either (the phrase
           // balloon already showed, or the load failed and the
           // balloon says so).
@@ -971,6 +1021,69 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
             } catch (error) {
               trace(`[SannyShake] error ${String(error)}\n`)
             }
+          }
+        })()
+      }
+      // Impact (knock) reaction: the IMU layer detects the spike
+      // and reports the direction (see imu.ts); here it becomes a
+      // burst marker at that screen edge for IMPACT_MARKER_MS,
+      // plus a random impact phrase. The marker is the 'burst'
+      // Emoticon (a drawn star polygon — there is no burst
+      // sprite), keyed 'impact' so it never replaces the
+      // face-touch heart ('emotion'). The marker is visual only,
+      // so manner mode does not gate it; the phrase goes through
+      // the same busy/mode gates as the shake phrase, and its
+      // balloon is the one playRandomWavFromList shows. 'front'
+      // (a knock along the screen axis) gets the center-top spot,
+      // like 'top'.
+      let impactTimer: ReturnType<typeof Timer.set> | undefined
+      let impactEffect: PiuContent | null = null
+      const impactMarkerPosition = (direction: string): { left: number; top: number } => {
+        const screen = config.uiScreenWidth ?? 240
+        const center = Math.round((screen - IMPACT_MARKER_SIZE) / 2)
+        const far = screen - IMPACT_MARKER_SIZE - 2
+        switch (direction) {
+          case 'left':
+            return { left: 2, top: center }
+          case 'right':
+            return { left: far, top: center }
+          case 'bottom':
+            return { left: center, top: far }
+          case 'front':
+          case 'top':
+          default:
+            return { left: center, top: 2 }
+        }
+      }
+      imu.onImpact = (direction) => {
+        if (impactEffect) robot.ui.removeEffect(impactEffect)
+        const position = impactMarkerPosition(direction)
+        impactEffect = new Emoticon({
+          key: 'burst',
+          name: 'impact',
+          left: position.left,
+          top: position.top,
+          width: IMPACT_MARKER_SIZE,
+          height: IMPACT_MARKER_SIZE,
+        })
+        robot.ui.addEffect(impactEffect)
+        if (impactTimer) Timer.clear(impactTimer)
+        impactTimer = Timer.set(() => {
+          impactTimer = undefined
+          if (impactEffect) {
+            robot.ui.removeEffect(impactEffect)
+            impactEffect = null
+          }
+        }, IMPACT_MARKER_MS)
+        void (async () => {
+          if (chatModeOn || offlineChatModeOn || phraseBusy || melodyBusy) return
+          phraseBusy = true
+          try {
+            await playRandomWavFromList(SANNY_IMPACT_PHRASES)
+          } catch (error) {
+            trace(`[SannyImpact] error ${String(error)}\n`)
+          } finally {
+            phraseBusy = false
           }
         })()
       }

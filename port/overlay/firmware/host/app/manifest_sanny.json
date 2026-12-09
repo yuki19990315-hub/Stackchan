@@ -95,7 +95,18 @@
       "../platforms/sanny/melodies/twinkle",
       "../platforms/sanny/melodies/frog",
       "../platforms/sanny/melodies/arpeggio",
-      "../platforms/sanny/melodies/akata"
+      "../platforms/sanny/melodies/akata",
+      "../platforms/sanny/dizzy/dizzy1",
+      "../platforms/sanny/dizzy/dizzy2",
+      "../platforms/sanny/dizzy/dizzy3",
+      "../platforms/sanny/dizzy/dizzy4",
+      "../platforms/sanny/dizzy/dizzy5",
+      "../platforms/sanny/dizzy/dizzy6",
+      "../platforms/sanny/impact/impact1",
+      "../platforms/sanny/impact/impact2",
+      "../platforms/sanny/impact/impact3",
+      "../platforms/sanny/impact/impact4",
+      "../platforms/sanny/impact/impact5"
     ]
   }
 }

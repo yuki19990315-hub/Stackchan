@@ -1,5 +1,5 @@
 diff --git a/firmware/host/app/compose.ts b/firmware/host/app/compose.ts
-index e3114b9..965636c 100644
+index e3114b9..900037e 100644
 --- a/firmware/host/app/compose.ts
 +++ b/firmware/host/app/compose.ts
 @@ -198,7 +198,10 @@ export function createStackchanContext(
@@ -14,7 +14,7 @@ index e3114b9..965636c 100644
  
    const touch = config.Touch ? new Touch(config.Touch, createTouchOptions()) : undefined
    const touchPanelConstructor = (config.TouchPanel ?? globalEnv.device?.sensor?.TouchPanel) as
-@@ -209,11 +212,27 @@ export function createStackchanContext(
+@@ -209,11 +212,32 @@ export function createStackchanContext(
    }
    const touchPanel = touchPanelConstructor ? new TouchPanel(touchPanelConstructor) : undefined
    const imu = globalEnv.device?.sensor?.IMU
@@ -26,15 +26,20 @@ index e3114b9..965636c 100644
 +        // unbroken violent shaking; a real hand shake reverses
 +        // direction several times a second, so the magnitude dips
 +        // between reversals and the consecutive count kept
-+        // resetting — the shake event never fired on device. A
-+        // first loosening (0.6 g x 5) still never fired once the
++        // resetting — the shake event never fired on device. Two
++        // loosenings followed (0.6 g x 5, then 0.5 g x 4 once the
 +        // board sat inside the gacha capsule, whose mass damps the
-+        // board's motion, so loosen once more: 0.5 g x 4 fires on
-+        // a firm ~0.4 s shake. Do not go lower: the magnitude is
-+        // steady while resting or tilting smoothly (delta ~ 0), so
-+        // ordinary handling still never accumulates the count.
-+        accelerationDeltaThreshold: 0.5,
-+        consecutiveSamples: 4,
++        // board's motion), but on device even 0.5 g x 4 fired only
++        // when the capsule was shaken very hard. A-plan
++        // (2026-12-09): 0.3 g x 3 — a firm ~0.3 s shake. The
++        // magnitude is steady while resting or tilting smoothly
++        // (delta ~ 0), so ordinary handling should still never
++        // accumulate the count; if A-plan false-fires in daily
++        // handling, or still under-fires, B-plan is the fallback:
++        // count threshold exceedances inside a 1 s window instead
++        // of requiring them to be consecutive.
++        accelerationDeltaThreshold: 0.3,
++        consecutiveSamples: 3,
 +      })
      : undefined
 -  const microphone = Modules.has('audio-in') ? new Microphone() : undefined
@@ -181,7 +186,7 @@ index 4db19b7..0612a21 100644
      this.#previousAccelerationMagnitude = undefined
      this.#motionSampleCount = 0
 diff --git a/firmware/host/modules/input/imu.ts b/firmware/host/modules/input/imu.ts
-index f58cc97..2ce86ee 100644
+index f58cc97..6510a7e 100644
 --- a/firmware/host/modules/input/imu.ts
 +++ b/firmware/host/modules/input/imu.ts
 @@ -4,6 +4,7 @@ import {
@@ -192,7 +197,7 @@ index f58cc97..2ce86ee 100644
  } from 'imu-motion'
  import { createIMUInputEvent, type IMUInputEvent } from 'input-event'
  import Time from 'time'
-@@ -21,6 +22,25 @@ type IMUDriver = {
+@@ -21,6 +22,57 @@ type IMUDriver = {
  
  type IMUConstructor = new (options: unknown) => IMUDriver
  
@@ -215,10 +220,42 @@ index f58cc97..2ce86ee 100644
 +// be exactly unit length.
 +const SANNY_REST_GRAVITY: IMUVector3 = { x: -0.80, y: 0.13, z: -0.46 }
 +
++// Sanny port: impact (knock) detection. A knock is a single-sample
++// acceleration spike: the magnitude leaves 1 g by at least
++// SANNY_IMPACT_DEVIATION_G in one 100 ms sample. Detection runs on
++// the corrected sample (after the rest-gravity rotation above), so
++// the direction is read in the calibrated frame. The recognizer's
++// shake path needs several consecutive samples, so the two are
++// easy to tell apart — but they can still land in the same sample,
++// and then the impact wins (see start()).
++//
++// Sampling is 100 ms, so a light tap that starts and ends between
++// samples is missed entirely; only a solid knock registers. If
++// that proves too weak on device, the lever is a shorter sample
++// interval, at some CPU cost — not a lower threshold, which would
++// start reading hard handling as knocks.
++const SANNY_IMPACT_DEVIATION_G = 0.8
++// At most one impact per cooldown window: a real knock rings for
++// several samples, and one reaction per knock is enough.
++const SANNY_IMPACT_COOLDOWN_MS = 2000
++// A shake that just fired means the device is being waved around,
++// not knocked: suppress impacts briefly after a delivered shake.
++const SANNY_IMPACT_SHAKE_QUIET_MS = 500
++
++/**
++ * Sanny port: which screen edge an impact points at, from the
++ * spike vector (sample minus the 1 g of gravity) in the calibrated
++ * frame (+X = screen right, +Y = screen up, +Z = out of the screen
++ * toward the viewer). The marker is shown at the edge the spike
++ * vector points toward: +X -> 'right', -X -> 'left', +Y -> 'top',
++ * -Y -> 'bottom'; when the Z component dominates, 'front'.
++ */
++export type ImpactDirection = 'left' | 'right' | 'top' | 'bottom' | 'front'
++
  export default class IMU {
    #driver: IMUDriver
    #timer: Timer | undefined
-@@ -28,6 +48,19 @@ export default class IMU {
+@@ -28,13 +80,73 @@ export default class IMU {
    #interval: number
    #lastSample: IMUSample = {}
    #sampleErrorReported = false
@@ -235,10 +272,20 @@ index f58cc97..2ce86ee 100644
 +  #gravityAxis: IMUVector3 | undefined
 +  #gravityFactor = 0
 +  #gravityFlipAxis: IMUVector3 | undefined
++  // Sanny port: impact bookkeeping (see the impact constants
++  // above). Ticks of the last delivered impact and shake events;
++  // -Infinity until the first one, so neither gate starts closed.
++  #lastImpactTicks = Number.NEGATIVE_INFINITY
++  #lastShakeTicks = Number.NEGATIVE_INFINITY
    onEvent?: (event: IMUInputEvent) => void
++  // Sanny port: knock callback, set by the platform behavior.
++  // Fires at most once per SANNY_IMPACT_COOLDOWN_MS, and an impact
++  // detected in the same sample as a shake suppresses that shake
++  // event (the impact takes precedence for that moment).
++  onImpact?: (direction: ImpactDirection) => void
  
    constructor(IMUConstructor: IMUConstructor, options: IMUOptions = {}) {
-@@ -35,6 +68,43 @@ export default class IMU {
+     this.#recognizer = new MotionRecognizer(options)
      this.#driver = new IMUConstructor({})
      this.#interval = options.interval ?? 100
      this.#driver.configure?.({ order: 'zxy' })
@@ -282,7 +329,7 @@ index f58cc97..2ce86ee 100644
    }
  
    #sample(): IMUSample {
-@@ -42,6 +112,36 @@ export default class IMU {
+@@ -42,6 +154,36 @@ export default class IMU {
      return copySample(this.#lastSample)
    }
  
@@ -319,16 +366,65 @@ index f58cc97..2ce86ee 100644
    start(): void {
      if (this.#timer) return
      this.#timer = Timer.repeat(() => {
-@@ -59,7 +159,7 @@ export default class IMU {
+@@ -59,11 +201,55 @@ export default class IMU {
          }
          return
        }
 -      const motion = this.#recognizer.update(sample, ticks)
-+      const motion = this.#recognizer.update(this.#correctSample(sample), ticks)
-       if (motion) this.onEvent?.(createIMUInputEvent(motion.type, ticks))
+-      if (motion) this.onEvent?.(createIMUInputEvent(motion.type, ticks))
++      const corrected = this.#correctSample(sample)
++      const motion = this.#recognizer.update(corrected, ticks)
++      // Sanny port: impact detection runs on the same corrected
++      // sample as the recognizer. Precedence rule: if an impact
++      // and a shake land in the same sample, the impact wins and
++      // the shake event is swallowed (a knock should read as a
++      // knock, not as dizziness); the reverse gate — no impact
++      // shortly after a delivered shake — is inside #detectImpact.
++      const impact = this.#detectImpact(corrected.accelerometer, ticks)
++      if (impact) {
++        this.#lastImpactTicks = ticks
++        this.onImpact?.(impact)
++        if (motion?.type === 'shake') return
++      }
++      if (motion) {
++        if (motion.type === 'shake') this.#lastShakeTicks = ticks
++        this.onEvent?.(createIMUInputEvent(motion.type, ticks))
++      }
      }, this.#interval)
    }
-@@ -91,4 +191,4 @@ function errorMessage(error: unknown): string {
+ 
++  /**
++   * Sanny port: classify one corrected sample as an impact, or
++   * return undefined. The gates, in order: the post-impact
++   * cooldown, the quiet window after a delivered shake, and the
++   * spike itself — the magnitude deviating from 1 g by at least
++   * SANNY_IMPACT_DEVIATION_G in this single sample. The direction
++   * is the dominant component of the spike vector (the sample
++   * minus the 1 g of gravity, which rests along +Y in the
++   * calibrated frame); see ImpactDirection for the mapping.
++   */
++  #detectImpact(accelerometer: IMUVector3 | undefined, ticks: number): ImpactDirection | undefined {
++    if (!accelerometer) return undefined
++    if (ticks - this.#lastImpactTicks < SANNY_IMPACT_COOLDOWN_MS) return undefined
++    if (ticks - this.#lastShakeTicks < SANNY_IMPACT_SHAKE_QUIET_MS) return undefined
++    const { x, y, z } = accelerometer
++    const magnitude = Math.sqrt(x * x + y * y + z * z)
++    if (Math.abs(magnitude - 1) < SANNY_IMPACT_DEVIATION_G) return undefined
++    const spikeX = x
++    const spikeY = y - 1
++    const spikeZ = z
++    const absX = Math.abs(spikeX)
++    const absY = Math.abs(spikeY)
++    const absZ = Math.abs(spikeZ)
++    if (absZ >= absX && absZ >= absY) return 'front'
++    if (absX >= absY) return spikeX >= 0 ? 'right' : 'left'
++    return spikeY >= 0 ? 'top' : 'bottom'
++  }
++
+   stop(): void {
+     if (this.#timer) {
+       Timer.clear(this.#timer)
+@@ -91,4 +277,4 @@ function errorMessage(error: unknown): string {
    return String(error)
  }
  
@@ -499,26 +595,112 @@ index 5d03922..1fd903d 100644
        }
        toggle(container: PiuContainer) {
 diff --git a/firmware/host/modules/ui/components/effects/emoticon.ts b/firmware/host/modules/ui/components/effects/emoticon.ts
-index c32a946..2b49d28 100644
+index c32a946..cfb5457 100644
 --- a/firmware/host/modules/ui/components/effects/emoticon.ts
 +++ b/firmware/host/modules/ui/components/effects/emoticon.ts
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,6 @@
 +// Sanny port modification: optional board-specific effect placement.
 +import config from 'mc/config'
++import { Outline } from 'commodetto/outline'
  import { SPRITE_PULSE_FRAME_COUNT, spritePulseVariantForFraction } from 'effects/emoticon-pulse'
  import {
    DEFAULT_FACE_PRIMARY_COLOR,
-@@ -526,7 +528,7 @@ const Sleepy = Port.template((opts: EmoticonOptions) => ({
+@@ -12,10 +15,13 @@ import {
+   type Port as PiuPort,
+   type Texture as PiuTexture,
+   Port,
++  Skin,
+   Texture,
+ } from 'piu/MC'
++import type { Shape as PiuShape } from 'piu/shape'
++import 'piu/shape'
+ 
+-export type EmoticonKey = 'heart' | 'angry' | 'sweat' | 'tear' | 'sleepy'
++export type EmoticonKey = 'heart' | 'angry' | 'sweat' | 'tear' | 'sleepy' | 'burst'
+ 
+ export type EmoticonOptions = {
+   name?: string
+@@ -525,8 +531,67 @@ const Sleepy = Port.template((opts: EmoticonOptions) => ({
+   },
  }))
  
++// Sanny port: 'burst' — the impact (knock) marker. The keys above
++// are sprite-based and there is no burst sprite, so this one is
++// drawn as two star polygons (an orange outer star, a yellow
++// inner star) with Shape outlines, the mechanism the face parts
++// use; Poco has no polygon fill. The marker is static: the
++// platform behavior adds the effect at the screen edge matching
++// the knock direction and removes it after ~1 s, so it needs no
++// animation behavior of its own.
++const BURST_OUTER_COLOR = '#ff8c1a'
++const BURST_INNER_COLOR = '#ffd23f'
++const BURST_POINTS = 12
++const BURST_DEFAULT_SIZE = 56
++
++function burstStarOutline(width: number, height: number, scale: number): Outline {
++  const cx = width / 2
++  const cy = height / 2
++  const outer = (Math.min(width, height) / 2 - 1) * scale
++  const inner = outer * 0.45
++  const path = new Outline.CanvasPath()
++  for (let i = 0; i < BURST_POINTS * 2; i++) {
++    const angle = (i / (BURST_POINTS * 2)) * Math.PI * 2 - Math.PI / 2
++    const radius = i % 2 === 0 ? outer : inner
++    const x = cx + radius * Math.cos(angle)
++    const y = cy + radius * Math.sin(angle)
++    if (i === 0) path.moveTo(x, y)
++    else path.lineTo(x, y)
++  }
++  path.closePath()
++  return Outline.fill(path)
++}
++
++function createBurstContent(data: EmoticonOptions): PiuContent {
++  const width = data.width ?? BURST_DEFAULT_SIZE
++  const height = data.height ?? BURST_DEFAULT_SIZE
++  const outer = new Shape(null, {
++    left: 0,
++    top: 0,
++    width,
++    height,
++    skin: new Skin({ fill: BURST_OUTER_COLOR }),
++  }) as PiuShape
++  outer.fillOutline = burstStarOutline(width, height, 1)
++  const inner = new Shape(null, {
++    left: 0,
++    top: 0,
++    width,
++    height,
++    skin: new Skin({ fill: BURST_INNER_COLOR }),
++  }) as PiuShape
++  inner.fillOutline = burstStarOutline(width, height, 0.55)
++  return new Container(null, {
++    left: data.left ?? 0,
++    top: data.top ?? 0,
++    width,
++    height,
++    contents: [outer, inner],
++  }) as PiuContent
++}
++
  export const Emoticon = Container.template((opts: EmoticonParams) => {
 -  const data = opts ?? { key: 'heart' }
 +  const data = { ...config.emoticonLayout?.[opts?.key ?? 'heart'], ...(opts ?? { key: 'heart' }) }
    const key = data.key
    const name = data.name ?? `Emoticon:${key}`
    let content: PiuContent
+@@ -546,6 +611,9 @@ export const Emoticon = Container.template((opts: EmoticonParams) => {
+     case 'sleepy':
+       content = new Sleepy(data)
+       break
++    case 'burst':
++      content = createBurstContent(data)
++      break
+     default:
+       content = new Heart(data)
+       break
 diff --git a/firmware/host/modules/ui/components/face/behaviors/face.ts b/firmware/host/modules/ui/components/face/behaviors/face.ts
-index 1d5b27a..772d648 100644
+index 1d5b27a..3e4a050 100644
 --- a/firmware/host/modules/ui/components/face/behaviors/face.ts
 +++ b/firmware/host/modules/ui/components/face/behaviors/face.ts
 @@ -1,9 +1,12 @@
@@ -534,6 +716,15 @@ index 1d5b27a..772d648 100644
    faceStatesEqual,
  } from 'face-state'
  import { createBlinkMotion } from 'motions/blink'
+@@ -13,7 +16,7 @@ import type { FaceMotion } from 'motions/types'
+ import { DogEyebrow } from 'parts/dog/eyebrow'
+ import { DogMouth } from 'parts/dog/mouth'
+ import { DogNose } from 'parts/dog/nose'
+-import { Eye } from 'parts/eye'
++import { DizzyChicks, Eye } from 'parts/eye'
+ import { EyeSprite } from 'parts/image/eye-sprite'
+ import { MouthSprite } from 'parts/image/mouth-sprite'
+ import { Mouth } from 'parts/mouth'
 @@ -45,6 +48,22 @@ type FaceBehaviorOptions = {
    intervalMs?: number
  }
@@ -690,7 +881,7 @@ index 1d5b27a..772d648 100644
  function resolveFaceBaseParams(data: FaceBaseParams, it?: FaceBaseParams): FaceBaseParams {
    return {
      ...data,
-@@ -271,9 +370,9 @@ export const SimpleFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
+@@ -271,9 +370,14 @@ export const SimpleFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
      width,
      height,
      contents: [
@@ -700,10 +891,15 @@ index 1d5b27a..772d648 100644
 +      new Eye({ cx: faceX(30), cy: 33, radius: 8, side: 'left' }),
 +      new Eye({ cx: faceX(170), cy: 36, radius: 8, side: 'right' }),
 +      new Mouth({ cx: faceX(100), cy: 88 }),
++      // Sanny port: chicks that circle above the face while the
++      // dizzy reaction runs (see parts/eye). Placed last so they
++      // draw over the other parts; the orbit centre sits just
++      // above the eyes.
++      new DizzyChicks({ cx: faceX(100), cy: 8, radiusX: faceX(52), width, height }),
      ],
    }
  })
-@@ -303,9 +402,9 @@ export const RelaxedFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParam
+@@ -303,9 +407,9 @@ export const RelaxedFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParam
    height: $.height ?? DEFAULT_FACE_HEIGHT,
    motions: $.motions ?? [createBreathMotion({ duration: 6000 })],
    contents: [
@@ -716,7 +912,7 @@ index 1d5b27a..772d648 100644
    ],
  }))
  
-@@ -321,24 +420,24 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
+@@ -321,24 +425,24 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
      width,
      height,
      contents: [
@@ -746,7 +942,7 @@ index 1d5b27a..772d648 100644
          cy: mouthCy,
          maxWidth: 70,
          maxHeight: 32,
-@@ -346,7 +445,7 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
+@@ -346,11 +450,14 @@ export const DogFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams =
          canvasHeight: height,
        }),
        new DogNose({
@@ -755,7 +951,14 @@ index 1d5b27a..772d648 100644
          cy: mouthCy,
          canvasWidth: width,
          canvasHeight: height,
-@@ -366,9 +465,9 @@ export const ImageFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
+       }),
++      // Sanny port: dizzy chicks, same as SimpleFace (see
++      // parts/eye). Placed last so they draw over the other parts.
++      new DizzyChicks({ cx: faceX(100), cy: 8, radiusX: faceX(52), width, height }),
+     ],
+   }
+ })
+@@ -366,9 +473,9 @@ export const ImageFace: FaceTemplateCtor = FaceBase.template(($: FaceBaseParams
      width,
      height,
      contents: [
@@ -804,19 +1007,22 @@ index 69f55b3..496ba58 100644
          points[i + 1] = py
          if (px !== previous[i] || py !== previous[i + 1]) changed = true
 diff --git a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
-index ae66f14..005e4ea 100644
+index ae66f14..e433f06 100644
 --- a/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
 +++ b/firmware/host/modules/ui/components/face/jitome/jitome-face.ts
-@@ -1,6 +1,7 @@
+@@ -1,8 +1,9 @@
  import { Outline } from 'commodetto/outline'
  import { type FaceSkinPalette, updateFaceSkinPalette } from 'face-skin'
 -import { copyFaceState, createFaceState, type FaceState } from 'face-state'
 +import config from 'mc/config'
 +import { copyFaceState, createFaceState, type FaceState, faceMotionOverride } from 'face-state'
  import { JitomeGeometry, TOPOLOGY } from 'jitome-face/geometry'
- import { Container, type Container as PiuContainer, type Port as PiuPort, Port } from 'piu/MC'
+-import { Container, type Container as PiuContainer, type Port as PiuPort, Port } from 'piu/MC'
++import { Container, type Container as PiuContainer, type Port as PiuPort, Port, Skin } from 'piu/MC'
  import type { Shape as PiuShape } from 'piu/shape'
-@@ -12,7 +13,61 @@ interface ReusableOutline extends Outline {
+ import 'piu/shape'
+ 
+@@ -12,7 +13,116 @@ interface ReusableOutline extends Outline {
  }
  
  const OUTLINE_PARTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8]
@@ -844,6 +1050,10 @@ index ae66f14..005e4ea 100644
 +const SPIRAL_TURNS = 2
 +const SPIRAL_SEGMENTS = 48
 +const SPIRAL_BASE_RADIUS = 16
++// How far the drawn spiral may overflow the eyeball bounds on
++// every side (see updateSpiral). The invalidation margin in
++// invalidateEye is this plus the original 2 px.
++const SPIRAL_OVERFLOW_PX = 4
 +const FULL_TURN = Math.PI * 2
 +
 +let spiralOutlineCache: Map<number, Outline> | null = null
@@ -868,6 +1078,57 @@ index ae66f14..005e4ea 100644
 +  return outline
 +}
 +
++// Sanny port: dizzy chicks, mirroring parts/eye on the simple
++// face: while the dizzy override is active, three small chicks
++// circle above the face on a flat ellipse, driven by the same
++// dizzyAngle that spins the spirals — no new timer. Each chick is
++// two full-screen shapes (a yellow filled-circle body and an
++// orange triangle beak) whose base outlines live around the
++// origin and are re-cloned and re-placed every render, in the
++// same reusable-outline style as the spiral; the beak flips to
++// the side the chick is travelling toward. The orbit is centred
++// between the eyeballs, above their tops, and clamped so the
++// chicks stay inside the (clipped) face container.
++const CHICK_COUNT = 3
++const CHICK_BODY_RADIUS = 7
++const CHICK_ORBIT_RADIUS_Y = 7
++const CHICK_ORBIT_LIFT_PX = 20
++const CHICK_BODY_COLOR = '#ffd23f'
++const CHICK_BEAK_COLOR = '#ff8c1a'
++
++let chickBodyBaseOutline: Outline | null = null
++
++function getChickBodyBaseOutline(): Outline {
++  if (chickBodyBaseOutline) return chickBodyBaseOutline
++  const circle = new Outline.CanvasPath()
++  circle.arc(0, 0, CHICK_BODY_RADIUS, 0, FULL_TURN)
++  circle.closePath()
++  chickBodyBaseOutline = Outline.fill(circle)
++  return chickBodyBaseOutline
++}
++
++const chickBeakBaseOutlines: (Outline | null)[] = [null, null]
++
++function getChickBeakBaseOutline(facingRight: boolean): Outline {
++  const index = facingRight ? 1 : 0
++  const cached = chickBeakBaseOutlines[index]
++  if (cached) return cached
++  const path = new Outline.CanvasPath()
++  if (facingRight) {
++    path.moveTo(-1, -3)
++    path.lineTo(6, 0)
++    path.lineTo(-1, 3)
++  } else {
++    path.moveTo(1, -3)
++    path.lineTo(-6, 0)
++    path.lineTo(1, 3)
++  }
++  path.closePath()
++  const outline = Outline.fill(path)
++  chickBeakBaseOutlines[index] = outline
++  return outline
++}
++
 +// Sanny port: on targets with a configured face width (round panel), the
 +// canvas and the mouth baseline follow the same centre scale the geometry
 +// applies, so the mouth pivots around its remapped position. Other targets
@@ -879,7 +1140,7 @@ index ae66f14..005e4ea 100644
  let reusableOutlineSupport: boolean | undefined
  
  /** Whether the active Moddable SDK can render the built-in Jitome face. */
-@@ -48,6 +103,14 @@ class JitomeBehavior extends Behavior {
+@@ -48,6 +158,20 @@ class JitomeBehavior extends Behavior {
    nextBlink = 2800
    blinkTime = -1
    lastTime = 0
@@ -891,10 +1152,16 @@ index ae66f14..005e4ea 100644
 +  droopApplied = 0
 +  spiralStep = -1
 +  spiralOutlines: (ReusableOutline | null)[] = []
++  chickStep = -1
++  chickShapes: PiuShape[] = []
++  chickBeakShapes: PiuShape[] = []
++  chickOutlines: (ReusableOutline | null)[] = []
++  chickBeakOutlines: (ReusableOutline | null)[] = []
++  chickRegion: { x: number; y: number; width: number; height: number } | null = null
    onCreate(content: PiuContainer) {
      content.interval = 33
    }
-@@ -100,6 +163,67 @@ class JitomeBehavior extends Behavior {
+@@ -100,6 +224,176 @@ class JitomeBehavior extends Behavior {
        outline.translate(0, -MOUTH_BASELINE).scale(1, scale)
      }
    }
@@ -905,6 +1172,13 @@ index ae66f14..005e4ea 100644
 +  // transformOutline, so restoring the fill is a plain hand-back.
 +  // The spiral is re-cloned and re-placed every render so its
 +  // centre tracks the eyeball while the gaze circles.
++  // Enlarged 2026-12-09: SPIRAL_BASE_RADIUS (16) is only the size
++  // the base outline is generated at — the drawn size is the
++  // eyeball radius it is scaled to, and at that size the spiral
++  // was too small to see on device. The drawn radius now
++  // overflows the eyeball bounds by SPIRAL_OVERFLOW_PX (the
++  // invalidation margin below grows to match), so the spiral
++  // reads bigger without touching the base outline or its cache.
 +  private updateSpiral(step: number) {
 +    if (step < 0) {
 +      if (this.spiralStep < 0) return
@@ -931,7 +1205,7 @@ index ae66f14..005e4ea 100644
 +        if (points[i + 1] < minY) minY = points[i + 1]
 +        if (points[i + 1] > maxY) maxY = points[i + 1]
 +      }
-+      const radius = Math.max(4, Math.min(maxX - minX, maxY - minY) / 2 - 2)
++      const radius = Math.max(4, Math.min(maxX - minX, maxY - minY) / 2 + SPIRAL_OVERFLOW_PX)
 +      const scale = radius / SPIRAL_BASE_RADIUS
 +      let destination = this.spiralOutlines[index]
 +      if (!destination) {
@@ -948,21 +1222,123 @@ index ae66f14..005e4ea 100644
 +      this.invalidateEye(index)
 +    }
 +  }
++  // Sanny port: place the dizzy chicks for one render (see the
++  // chick constants above). `step` is the same quantized spiral
++  // step updateSpiral gets; -1 hides the chicks again. The orbit
++  // centre and radius come from the two eyeball bounds, so the
++  // chicks track the face layout; positions are clamped into the
++  // screen because the face container clips.
++  private updateChicks(step: number, angle: number) {
++    if (step < 0) {
++      if (this.chickStep < 0) return
++      this.chickStep = -1
++      for (const shape of this.chickShapes) shape.fillOutline = undefined
++      for (const shape of this.chickBeakShapes) shape.fillOutline = undefined
++      this.invalidateChicks()
++      return
++    }
++    this.chickStep = step
++    const boundsOf = (index: number) => {
++      const points = this.geometry.points[index]
++      let minX = Infinity,
++        minY = Infinity,
++        maxX = -Infinity
++      for (let i = 0; i < points.length; i += 2) {
++        if (points[i] < minX) minX = points[i]
++        if (points[i] > maxX) maxX = points[i]
++        if (points[i + 1] < minY) minY = points[i + 1]
++      }
++      return { minX, maxX, minY }
++    }
++    const leftEye = boundsOf(0)
++    const rightEye = boundsOf(4)
++    const leftCenter = (leftEye.minX + leftEye.maxX) / 2
++    const rightCenter = (rightEye.minX + rightEye.maxX) / 2
++    const centerX = (leftCenter + rightCenter) / 2
++    const radiusX = Math.min(
++      (rightCenter - leftCenter) / 2 + (leftEye.maxX - leftEye.minX) / 2 + 6,
++      centerX - CHICK_BODY_RADIUS - 8,
++      SCREEN_WIDTH - CHICK_BODY_RADIUS - 8 - centerX,
++    )
++    const centerY = Math.max(
++      Math.min(leftEye.minY, rightEye.minY) - CHICK_ORBIT_LIFT_PX,
++      CHICK_BODY_RADIUS + CHICK_ORBIT_RADIUS_Y + 1,
++    )
++    const bodyBase = getChickBodyBaseOutline()
++    let minX = Infinity,
++      minY = Infinity,
++      maxX = -Infinity,
++      maxY = -Infinity
++    for (let i = 0; i < CHICK_COUNT; i++) {
++      const a = angle + (i * FULL_TURN) / CHICK_COUNT
++      const x = Math.max(
++        CHICK_BODY_RADIUS + 8,
++        Math.min(SCREEN_WIDTH - CHICK_BODY_RADIUS - 8, centerX + Math.cos(a) * radiusX),
++      )
++      const y = Math.max(
++        CHICK_BODY_RADIUS + 1,
++        Math.min(SCREEN_HEIGHT - CHICK_BODY_RADIUS - 1, centerY + Math.sin(a) * CHICK_ORBIT_RADIUS_Y),
++      )
++      let body = this.chickOutlines[i]
++      if (!body) {
++        body = bodyBase.clone() as ReusableOutline
++        this.chickOutlines[i] = body
++      } else {
++        const outline = bodyBase.clone(body) as ReusableOutline
++        if (outline !== body) throw new Error('JitomeFace requires Moddable SDK 9.5.0 or later')
++      }
++      body.translate(x, y)
++      this.chickShapes[i].fillOutline = body
++      // The chick travels along the ellipse; its horizontal
++      // direction is the sign of dx/dangle = -sin(angle).
++      const facingRight = -Math.sin(a) >= 0
++      const beakBase = getChickBeakBaseOutline(facingRight)
++      let beak = this.chickBeakOutlines[i]
++      if (!beak) {
++        beak = beakBase.clone() as ReusableOutline
++        this.chickBeakOutlines[i] = beak
++      } else {
++        const outline = beakBase.clone(beak) as ReusableOutline
++        if (outline !== beak) throw new Error('JitomeFace requires Moddable SDK 9.5.0 or later')
++      }
++      beak.translate(x + (facingRight ? CHICK_BODY_RADIUS - 1 : -CHICK_BODY_RADIUS + 1), y)
++      this.chickBeakShapes[i].fillOutline = beak
++      if (x - CHICK_BODY_RADIUS - 8 < minX) minX = x - CHICK_BODY_RADIUS - 8
++      if (y - CHICK_BODY_RADIUS - 2 < minY) minY = y - CHICK_BODY_RADIUS - 2
++      if (x + CHICK_BODY_RADIUS + 8 > maxX) maxX = x + CHICK_BODY_RADIUS + 8
++      if (y + CHICK_BODY_RADIUS + 2 > maxY) maxY = y + CHICK_BODY_RADIUS + 2
++    }
++    this.invalidateChicks({ x: minX, y: minY, width: maxX - minX, height: maxY - minY })
++  }
++  private invalidateChicks(region?: { x: number; y: number; width: number; height: number }) {
++    if (this.invalidator) {
++      if (this.chickRegion)
++        this.invalidator.invalidate(
++          this.chickRegion.x,
++          this.chickRegion.y,
++          this.chickRegion.width,
++          this.chickRegion.height,
++        )
++      if (region) this.invalidator.invalidate(region.x, region.y, region.width, region.height)
++    }
++    this.chickRegion = region ?? null
++  }
 +  private invalidateEye(id: number) {
 +    if (!this.invalidator) return
 +    const o = id * 4,
-+      bounds = this.geometry.bounds
++      bounds = this.geometry.bounds,
++      margin = SPIRAL_OVERFLOW_PX + 2
 +    this.invalidator.invalidate(
-+      bounds[o] - 2,
-+      bounds[o + 1] - 2,
-+      bounds[o + 2] - bounds[o] + 4,
-+      bounds[o + 3] - bounds[o + 1] + 4,
++      bounds[o] - margin,
++      bounds[o + 1] - margin,
++      bounds[o + 2] - bounds[o] + margin * 2,
++      bounds[o + 3] - bounds[o + 1] + margin * 2,
 +    )
 +  }
    attach(content: PiuContainer) {
      this.geometry.update(1, 1, 0, 0, 0, 0, 0)
      for (let id = 0; id < TOPOLOGY.length; id++) {
-@@ -113,8 +237,8 @@ class JitomeBehavior extends Behavior {
+@@ -113,8 +407,8 @@ class JitomeBehavior extends Behavior {
          shape = new Shape(null, {
            left: 0,
            top: lowerMouth ? MOUTH_BASELINE : 0,
@@ -973,16 +1349,42 @@ index ae66f14..005e4ea 100644
          }) as PiuShape
        this.outlines.push(outline)
        if (lowerMouth) this.transformOutline(index)
-@@ -122,7 +246,7 @@ class JitomeBehavior extends Behavior {
+@@ -122,7 +416,33 @@ class JitomeBehavior extends Behavior {
        this.shapes.push(shape)
        content.add(shape)
      }
 -    this.invalidator = new Port(null, { left: 0, top: 0, width: 320, height: 240 }) as PiuPort
++    // Sanny port: dizzy chick shapes (see updateChicks). They are
++    // deliberately NOT in this.shapes — applySkin would overwrite
++    // their skins with the face palette. They start with no
++    // outline, so nothing draws until the dizzy override runs.
++    const chickBodySkin = new Skin({ fill: CHICK_BODY_COLOR })
++    const chickBeakSkin = new Skin({ fill: CHICK_BEAK_COLOR })
++    for (let i = 0; i < CHICK_COUNT; i++) {
++      const body = new Shape(null, {
++        left: 0,
++        top: 0,
++        width: SCREEN_WIDTH,
++        height: SCREEN_HEIGHT,
++        skin: chickBodySkin,
++      }) as PiuShape
++      const beak = new Shape(null, {
++        left: 0,
++        top: 0,
++        width: SCREEN_WIDTH,
++        height: SCREEN_HEIGHT,
++        skin: chickBeakSkin,
++      }) as PiuShape
++      this.chickShapes.push(body)
++      this.chickBeakShapes.push(beak)
++      content.add(body)
++      content.add(beak)
++    }
 +    this.invalidator = new Port(null, { left: 0, top: 0, width: SCREEN_WIDTH, height: SCREEN_HEIGHT }) as PiuPort
      content.add(this.invalidator)
      this.applySkin(content, updateFaceSkinPalette(null, this.desired))
    }
-@@ -165,6 +289,19 @@ class JitomeBehavior extends Behavior {
+@@ -165,6 +485,19 @@ class JitomeBehavior extends Behavior {
      const dt = Math.max(0, Math.min(100, content.time - this.lastTime))
      this.lastTime = content.time
      this.elapsed += dt
@@ -1002,7 +1404,7 @@ index ae66f14..005e4ea 100644
      let openness = 1
      if (this.blinkTime < 0 && this.elapsed >= this.nextBlink) this.blinkTime = 0
      if (this.blinkTime >= 0) {
-@@ -183,17 +320,30 @@ class JitomeBehavior extends Behavior {
+@@ -183,17 +516,33 @@ class JitomeBehavior extends Behavior {
      const state = this.desired,
        left = state.eyes.left,
        right = state.eyes.right
@@ -1034,10 +1436,13 @@ index ae66f14..005e4ea 100644
 +      ? Math.floor(((dizzyAngle % FULL_TURN) / FULL_TURN) * SPIRAL_PHASE_STEPS) % SPIRAL_PHASE_STEPS
 +      : -1
 +    this.updateSpiral(spiralStep)
++    // Sanny port: the dizzy chicks circle above the face on the
++    // same dizzyAngle (see updateChicks) and vanish with it.
++    this.updateChicks(spiralStep, dizzyAngle)
      for (let id = 0; id < 9; id++) {
        if (!(changed & (1 << id)) || !this.invalidator) continue
        const o = id * 4,
-@@ -228,15 +378,48 @@ class JitomeBehavior extends Behavior {
+@@ -228,15 +577,48 @@ class JitomeBehavior extends Behavior {
      this.render(1)
      if (this.enabled && this.displayed) content.start()
    }
@@ -1090,7 +1495,7 @@ index ae66f14..005e4ea 100644
    return { content }
  }
 diff --git a/firmware/host/modules/ui/components/face/parts/eye.ts b/firmware/host/modules/ui/components/face/parts/eye.ts
-index d4290ea..e0b0ca3 100644
+index d4290ea..60e7e1b 100644
 --- a/firmware/host/modules/ui/components/face/parts/eye.ts
 +++ b/firmware/host/modules/ui/components/face/parts/eye.ts
 @@ -8,7 +8,14 @@ import {
@@ -1117,7 +1522,7 @@ index d4290ea..e0b0ca3 100644
  }
  
  type EyelidOptions = {
-@@ -77,6 +85,41 @@ function getIrisFillOutline(shape: EyeShape, width: number, height: number, r: n
+@@ -77,6 +85,48 @@ function getIrisFillOutline(shape: EyeShape, width: number, height: number, r: n
    return rememberCachedValue(irisOutlineCache, key, outline)
  }
  
@@ -1126,9 +1531,16 @@ index d4290ea..e0b0ca3 100644
 +// filled circle. The outline is generated per quantized phase step
 +// so the cache stays bounded (SPIRAL_PHASE_STEPS entries per size)
 +// and the spiral appears to rotate as the phase advances.
++// Enlarged 2026-12-09: at iris size the spiral (radius ~7 px, 2 px
++// stroke on this board) was too small to see on device, so the
++// spiral now overflows the iris box by SPIRAL_OVERFLOW_PX on every
++// side and strokes wider. The Eye container (eyelid-sized, clipped)
++// bounds how far the overflow can actually show.
 +const SPIRAL_PHASE_STEPS = 24
 +const SPIRAL_TURNS = 2
 +const SPIRAL_SEGMENTS = 48
++const SPIRAL_OVERFLOW_PX = 3
++const SPIRAL_STROKE_WIDTH = 3
 +
 +let spiralOutlineCache: Map<string, Outline> | null = null
 +
@@ -1140,7 +1552,7 @@ index d4290ea..e0b0ca3 100644
 +
 +  const cx = width / 2
 +  const cy = height / 2
-+  const maxRadius = Math.max(1, Math.min(width, height) / 2 - 1)
++  const maxRadius = Math.max(1, Math.min(width, height) / 2 + SPIRAL_OVERFLOW_PX)
 +  const phase = (step / SPIRAL_PHASE_STEPS) * FULL_TURN
 +  const path = new Outline.CanvasPath()
 +  for (let i = 0; i <= SPIRAL_SEGMENTS; i++) {
@@ -1152,14 +1564,14 @@ index d4290ea..e0b0ca3 100644
 +    if (i === 0) path.moveTo(x, y)
 +    else path.lineTo(x, y)
 +  }
-+  const outline = Outline.stroke(path, 2, Outline.LINECAP_ROUND)
++  const outline = Outline.stroke(path, SPIRAL_STROKE_WIDTH, Outline.LINECAP_ROUND)
 +  return rememberCachedValue(spiralOutlineCache, key, outline)
 +}
 +
  function getEyelidFillOutline(
    width: number,
    height: number,
-@@ -187,10 +230,14 @@ const Iris = defineShapeTemplate((opts: IrisOptions) => {
+@@ -187,10 +237,14 @@ const Iris = defineShapeTemplate((opts: IrisOptions) => {
      top: opts.top,
      width: opts.width,
      height: opts.height,
@@ -1175,7 +1587,7 @@ index d4290ea..e0b0ca3 100644
  
        onCreate(shape: PositionedShape) {
          shape.fillOutline = getIrisFillOutline(opts.shape, opts.width, opts.height, opts.r)
-@@ -203,11 +250,27 @@ const Iris = defineShapeTemplate((opts: IrisOptions) => {
+@@ -203,11 +257,27 @@ const Iris = defineShapeTemplate((opts: IrisOptions) => {
        }
  
        onFaceState(shape: PositionedShape, face: FaceState) {
@@ -1204,7 +1616,7 @@ index d4290ea..e0b0ca3 100644
        }
      },
    }
-@@ -232,6 +295,7 @@ export const Eye = Container.template((opts: EyeOptions) => {
+@@ -232,6 +302,7 @@ export const Eye = Container.template((opts: EyeOptions) => {
      width: irisWidth,
      height: irisHeight,
      r: irisRadius,
@@ -1212,6 +1624,152 @@ index d4290ea..e0b0ca3 100644
      left: irisBaseLeft,
      top: irisBaseTop,
    }) as PositionedContent
+@@ -273,3 +344,145 @@ export const Eye = Container.template((opts: EyeOptions) => {
+     ],
+   }
+ })
++
++// Sanny port: dizzy chicks. While the dizzy reaction runs (the
++// eyes' spiral phase is set), three small chicks circle above the
++// face on a flat ellipse. The orbit phase IS the spiral phase from
++// the face state, quantized to the same SPIRAL_PHASE_STEPS steps,
++// so the chicks ride the face behaviors' existing tick — no new
++// timer or clock. Each chick is two shapes (a yellow filled-circle
++// body and an orange triangle beak) that the container behavior
++// repositions through `coordinates`, the same way the Eye part
++// moves its iris; the beak flips to the side the chick is
++// travelling toward. When the phase clears, the outlines are
++// dropped and nothing is drawn. The part spans the whole face so
++// the orbit can sit above the eyes; the face templates place it
++// last so the chicks draw over the other parts.
++const CHICK_COUNT = 3
++const CHICK_BODY_RADIUS = 7
++const CHICK_BODY_SIZE = CHICK_BODY_RADIUS * 2
++const CHICK_BEAK_WIDTH = 8
++const CHICK_BEAK_HEIGHT = 10
++const CHICK_BODY_COLOR = 0xffd23f
++const CHICK_BEAK_COLOR = 0xff8c1a
++const CHICK_ORBIT_RADIUS_Y = 6
++
++export type DizzyChicksOptions = {
++  // Orbit centre and horizontal orbit radius, in face coordinates.
++  cx: number
++  cy: number
++  radiusX: number
++  // The part spans the whole face.
++  width: number
++  height: number
++}
++
++let chickBodyOutline: Outline | null = null
++
++function getChickBodyOutline(): Outline {
++  if (chickBodyOutline) return chickBodyOutline
++  const circle = new Outline.CanvasPath()
++  circle.arc(CHICK_BODY_RADIUS, CHICK_BODY_RADIUS, CHICK_BODY_RADIUS, 0, FULL_TURN)
++  circle.closePath()
++  chickBodyOutline = Outline.fill(circle)
++  return chickBodyOutline
++}
++
++let chickBeakOutlines: Map<boolean, Outline> | null = null
++
++function getChickBeakOutline(facingRight: boolean): Outline {
++  if (!chickBeakOutlines) chickBeakOutlines = new Map()
++  const cached = chickBeakOutlines.get(facingRight)
++  if (cached) return cached
++  const path = new Outline.CanvasPath()
++  if (facingRight) {
++    path.moveTo(1, 2)
++    path.lineTo(CHICK_BEAK_WIDTH, CHICK_BEAK_HEIGHT / 2)
++    path.lineTo(1, CHICK_BEAK_HEIGHT - 2)
++  } else {
++    path.moveTo(CHICK_BEAK_WIDTH - 1, 2)
++    path.lineTo(0, CHICK_BEAK_HEIGHT / 2)
++    path.lineTo(CHICK_BEAK_WIDTH - 1, CHICK_BEAK_HEIGHT - 2)
++  }
++  path.closePath()
++  const outline = Outline.fill(path)
++  chickBeakOutlines.set(facingRight, outline)
++  return outline
++}
++
++const ChickBody = defineShapeTemplate<Record<string, never>>(() => ({
++  left: 0,
++  top: 0,
++  width: CHICK_BODY_SIZE,
++  height: CHICK_BODY_SIZE,
++  skin: getFillSkin(CHICK_BODY_COLOR),
++}))
++
++const ChickBeak = defineShapeTemplate<Record<string, never>>(() => ({
++  left: 0,
++  top: 0,
++  width: CHICK_BEAK_WIDTH,
++  height: CHICK_BEAK_HEIGHT,
++  skin: getFillSkin(CHICK_BEAK_COLOR),
++}))
++
++export const DizzyChicks = Container.template((opts: DizzyChicksOptions) => {
++  const bodies: PositionedContent[] = []
++  const beaks: PositionedContent[] = []
++  const contents: PositionedContent[] = []
++  for (let i = 0; i < CHICK_COUNT; i++) {
++    const body = new ChickBody({}) as PositionedContent
++    const beak = new ChickBeak({}) as PositionedContent
++    bodies.push(body)
++    beaks.push(beak)
++    contents.push(body, beak)
++  }
++  return {
++    left: 0,
++    top: 0,
++    width: opts.width,
++    height: opts.height,
++    contents,
++    Behavior: class extends Behavior {
++      // -2 = nothing rendered yet, -1 = hidden, >= 0 = orbit step.
++      #lastStep = -2
++
++      onFaceState(_container: PiuContainer, face: FaceState) {
++        const spiral = face.eyes.left.spiral ?? -1
++        const step =
++          spiral < 0 ? -1 : Math.floor(((spiral % FULL_TURN) / FULL_TURN) * SPIRAL_PHASE_STEPS) % SPIRAL_PHASE_STEPS
++        if (step === this.#lastStep) return
++        this.#lastStep = step
++        if (step < 0) {
++          for (const shape of contents) (shape as PositionedShape).fillOutline = undefined
++          return
++        }
++        const phase = (step / SPIRAL_PHASE_STEPS) * FULL_TURN
++        for (let i = 0; i < CHICK_COUNT; i++) {
++          const angle = phase + (i * FULL_TURN) / CHICK_COUNT
++          const x = opts.cx + Math.cos(angle) * opts.radiusX
++          const y = opts.cy + Math.sin(angle) * CHICK_ORBIT_RADIUS_Y
++          const body = bodies[i] as PositionedShape & PositionedContent
++          body.fillOutline = getChickBodyOutline()
++          body.coordinates = {
++            left: Math.round(x - CHICK_BODY_RADIUS),
++            top: Math.round(y - CHICK_BODY_RADIUS),
++            width: CHICK_BODY_SIZE,
++            height: CHICK_BODY_SIZE,
++          }
++          // The chick travels along the ellipse; its horizontal
++          // direction is the sign of dx/dphase = -sin(angle).
++          const facingRight = -Math.sin(angle) >= 0
++          const beak = beaks[i] as PositionedShape & PositionedContent
++          beak.fillOutline = getChickBeakOutline(facingRight)
++          beak.coordinates = {
++            left: Math.round(x + (facingRight ? CHICK_BODY_RADIUS - 2 : -CHICK_BODY_RADIUS - CHICK_BEAK_WIDTH + 2)),
++            top: Math.round(y - CHICK_BEAK_HEIGHT / 2),
++            width: CHICK_BEAK_WIDTH,
++            height: CHICK_BEAK_HEIGHT,
++          }
++        }
++      }
++    },
++  }
++})
 diff --git a/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts b/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
 index 1808741..2e35b66 100644
 --- a/firmware/host/modules/ui/components/face/parts/image/deal-with-it-face.ts
