@@ -128,9 +128,11 @@ const SANNY_IMPACT_PHRASES: { file: string; text: string }[] = [
 // the Akata melody there is approximate (user approved).
 const SANNY_MELODIES: { file: string; text: string }[] = [
   { file: 'twinkle.wav', text: 'きらきら星' },
-  { file: 'frog.wav', text: 'かえるの合唱' },
-  { file: 'arpeggio.wav', text: 'アルペジオ' },
-  { file: 'akata.wav', text: '赤田首里御殿' },
+  // Temporarily twinkle-only (user request 2026-12-11); the other
+  // WAVs stay embedded, uncomment to bring them back.
+  // { file: 'frog.wav', text: 'かえるの合唱' },
+  // { file: 'arpeggio.wav', text: 'アルペジオ' },
+  // { file: 'akata.wav', text: '赤田首里御殿' },
 ]
 
 // ---- sanny offline conversation: response phrases ----
