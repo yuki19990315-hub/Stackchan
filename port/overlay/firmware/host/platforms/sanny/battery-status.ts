@@ -129,8 +129,9 @@ function readMillivolts(): { raw: number; millivolts: number } | undefined {
     const raw = sum / SAMPLES_PER_READ
     const millivolts = (raw / ADC_FULL_SCALE) * PIN_FULL_SCALE_MV * DIVIDER_RATIO
     return { raw, millivolts }
-  } catch {
+  } catch (error) {
     analogFailed = true
+    trace(`[SannyBattery] analog unavailable: ${String(error)}\n`)
     return undefined
   }
 }
@@ -139,12 +140,16 @@ export function readBatteryState(): BatteryState | undefined {
   const reading = readMillivolts()
   if (!reading) return undefined
   const millivolts = Math.round(reading.millivolts)
+  const now = Date.now()
   if (millivolts < MIN_PLAUSIBLE_MV || millivolts > MAX_PLAUSIBLE_MV) {
     history = []
     charging = false
+    if (now - lastTraceAt >= TRACE_INTERVAL_MS) {
+      lastTraceAt = now
+      trace(`[SannyBattery] implausible raw=${reading.raw.toFixed(0)} mv=${millivolts}\n`)
+    }
     return undefined
   }
-  const now = Date.now()
   charging = nextChargingState(charging, history, now, millivolts)
   history.push({ at: now, millivolts })
   const cutoff = now - 10 * 60_000
