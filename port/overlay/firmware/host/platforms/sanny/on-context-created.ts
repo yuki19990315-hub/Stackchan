@@ -11,6 +11,8 @@ import { Emoticon } from 'effects/emoticon'
 import { Emotion, setFaceDizzy, setFaceDroop } from 'face-state'
 import type { Content as PiuContent } from 'piu/MC'
 import { createDataTransfer } from 'sanny/data-transfer'
+import { readBatteryState } from 'battery-status'
+import { createBatteryIndicator } from 'sanny/battery-view'
 import { setFaceSwipeHandler, setFaceTouchHandler } from 'app-controller'
 
 declare const device: {
@@ -1115,6 +1117,65 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
         setFaceDroop(tilted && !dizzyActive ? DROOP_OFFSET_PX : 0)
       }, POSTURE_POLL_MS)
     }
+  }
+  // ---- sanny battery: drawer level + charging indicator ----
+  // The board reads battery voltage on GPIO1 (see battery-status.ts;
+  // charging is inferred from the voltage trend, there is no status
+  // pin). The drawer button label carries the remaining level and
+  // is refreshed by re-adding the same key (addDrawerButton
+  // replaces in place). While charging is inferred, a battery mark
+  // with the level fill shows on the normal screen (not the app
+  // bar), pulsing gently; it hides when charging ends.
+  {
+    const BATTERY_POLL_MS = 30_000
+    const BATTERY_PULSE_MS = 800
+    const indicator = createBatteryIndicator()
+    let indicatorShown = false
+    let pulseOn = false
+    let pulseTimer: ReturnType<typeof Timer.repeat> | undefined
+    let lastLevel = 0
+    const showBatteryBalloon = () => {
+      const state = readBatteryState()
+      robot.ui.closeDrawer()
+      robot.showBalloon(
+        state
+          ? `バッテリー ${state.level}%${state.charging ? ' 充電中' : ''}\n${(state.millivolts / 1000).toFixed(2)}V`
+          : 'バッテリーなし',
+      )
+      Timer.set(() => robot.hideBalloon(), 3000)
+    }
+    const refreshBattery = () => {
+      const state = readBatteryState()
+      robot.drawer.addDrawerButton({
+        key: 'sannyBattery',
+        label: !state
+          ? 'バッテリーなし'
+          : state.charging
+            ? `バッテリー ${state.level}% 充電中`
+            : `バッテリー ${state.level}%`,
+        callback: showBatteryBalloon,
+      })
+      const charging = state?.charging ?? false
+      if (state) lastLevel = state.level
+      if (charging && !indicatorShown) {
+        indicatorShown = true
+        indicator.update(lastLevel, pulseOn)
+        robot.ui.addEffect(indicator.effect as PiuContent)
+        pulseTimer = Timer.repeat(() => {
+          pulseOn = !pulseOn
+          indicator.update(lastLevel, pulseOn)
+        }, BATTERY_PULSE_MS)
+      } else if (!charging && indicatorShown) {
+        indicatorShown = false
+        if (pulseTimer) Timer.clear(pulseTimer)
+        pulseTimer = undefined
+        robot.ui.removeEffect(indicator.effect as PiuContent)
+      } else if (charging) {
+        indicator.update(lastLevel, pulseOn)
+      }
+    }
+    refreshBattery()
+    Timer.repeat(refreshBattery, BATTERY_POLL_MS)
   }
   if (config.sannyAudioProbe) {
     // Balloon preview only. The audio-probe (音声テスト) and

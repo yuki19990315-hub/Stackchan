@@ -29,7 +29,9 @@
     "sanny/mic-meter-view": "../platforms/sanny/mic-meter-view",
     "sanny/data-transfer": "../platforms/sanny/data-transfer",
     "sanny/data-transfer-util": "../platforms/sanny/data-transfer-util",
-    "sanny/photo-face-view": "../platforms/sanny/photo-face-view"
+    "sanny/photo-face-view": "../platforms/sanny/photo-face-view",
+    "sanny/battery-view": "../platforms/sanny/battery-view",
+    "battery-status": "../platforms/sanny/battery-status"
   },
   "platforms": {
     "esp32/sanny": {
