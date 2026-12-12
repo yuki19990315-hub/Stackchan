@@ -12,15 +12,19 @@
 // The overlay drawer/indicator use readBatteryState instead.
 //
 // ADC semantics (Moddable SDK esp32 _analog.c, verified 2026-12-12):
-// new device.Analog({ pin, attenuation }) with calibration on by
-// default; read() returns 0..4095 where full scale equals the
-// attenuation table Vmax (6 dB -> 1750 mV at the pin). The battery
-// pin range is 1000..1400 mV (3.0..4.2 V / 3), so 6 dB attenuation
-// keeps it well inside the calibrated range.
+// the constructor is device.io.Analog (device.Analog is the ECMA-419
+// provider options object, NOT a constructor — confirmed on device
+// 2026-12-12); calibration is on by default; read() returns
+// 0..4095 where full scale equals the attenuation table Vmax
+// (6 dB -> 1750 mV at the pin). The battery pin range is
+// 1000..1400 mV (3.0..4.2 V / 3), so 6 dB attenuation keeps it
+// well inside the calibrated range.
 declare const device: {
-  Analog: new (options: { pin: number; attenuation?: number }) => {
-    read(): number
-    close(): void
+  io: {
+    Analog: new (options: { pin: number; attenuation?: number }) => {
+      read(): number
+      close(): void
+    }
   }
 }
 
@@ -123,7 +127,7 @@ let lastTraceAt = 0
 function readMillivolts(): { raw: number; millivolts: number } | undefined {
   if (analogFailed) return undefined
   try {
-    if (!analog) analog = new device.Analog({ pin: BATTERY_ADC_PIN, attenuation: BATTERY_ATTENUATION_DB })
+    if (!analog) analog = new device.io.Analog({ pin: BATTERY_ADC_PIN, attenuation: BATTERY_ATTENUATION_DB })
     let sum = 0
     for (let i = 0; i < SAMPLES_PER_READ; i++) sum += analog.read()
     const raw = sum / SAMPLES_PER_READ

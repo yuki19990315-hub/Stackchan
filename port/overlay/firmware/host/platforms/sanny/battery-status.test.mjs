@@ -66,7 +66,7 @@ test('nextChargingState turns off when voltage falls from peak', async () => {
 
 test('readBatteryState converts ADC raw through divider and attenuation', async () => {
   // raw 2963/4095 * 1750mV * 3 = 3799mV -> level 45.
-  const device = {Analog: class { read() { return 2963; } close() {} }};
+  const device = {io: {Analog: class { read() { return 2963; } close() {} }}};
   const api = await load(device);
   const state = api.readBatteryState();
   assert.equal(state.millivolts, 3799);
@@ -77,7 +77,7 @@ test('readBatteryState converts ADC raw through divider and attenuation', async 
 
 test('readBatteryState is undefined without a plausible battery', async () => {
   // raw 100 -> 128mV: no battery on the header.
-  const device = {Analog: class { read() { return 100; } close() {} }};
+  const device = {io: {Analog: class { read() { return 100; } close() {} }}};
   const api = await load(device);
   assert.equal(api.readBatteryState(), undefined);
   assert.equal(api.default(), undefined);
