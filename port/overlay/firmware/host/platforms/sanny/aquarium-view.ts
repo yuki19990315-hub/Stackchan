@@ -189,8 +189,7 @@ export function createAquarium() {
       speed: 0.8 + (i % 4) * 0.35,
       wobblePhase: i * 1.3,
     }
-    shape.left = bubble.x
-    shape.top = bubble.y
+    shape.coordinates = { ...shape.coordinates, left: bubble.x, top: bubble.y }
     bubbles.push(bubble)
     contents.push(shape as unknown as Content)
   }
@@ -217,18 +216,19 @@ export function createAquarium() {
         fish.dir = -1
         fish.spec.speed = -Math.abs(fish.spec.speed)
         fish.body.fillOutline = fish.outlines[0]
-        fish.eye.left = Math.max(2, Math.round(fish.spec.width * 0.07))
+        fish.eye.coordinates = { ...fish.eye.coordinates, left: Math.max(2, Math.round(fish.spec.width * 0.07)) }
       } else if (fish.x < 6 && fish.dir === -1) {
         fish.dir = 1
         fish.spec.speed = Math.abs(fish.spec.speed)
         fish.body.fillOutline = fish.outlines[1]
         const eyeRadius = Math.max(2, Math.round(fish.spec.width * 0.07))
-        fish.eye.left = fish.spec.width - eyeRadius * 3
+        fish.eye.coordinates = { ...fish.eye.coordinates, left: fish.spec.width - eyeRadius * 3 }
       }
-      fish.container.left = Math.round(fish.x)
-      fish.container.top = Math.round(
-        fish.spec.baseY + Math.sin(tick / 9 + fish.spec.bobPhase) * fish.spec.bobAmp,
-      )
+      fish.container.coordinates = {
+        ...fish.container.coordinates,
+        left: Math.round(fish.x),
+        top: Math.round(fish.spec.baseY + Math.sin(tick / 9 + fish.spec.bobPhase) * fish.spec.bobAmp),
+      }
     }
     for (const bubble of bubbles) {
       bubble.y -= bubble.speed
@@ -236,8 +236,11 @@ export function createAquarium() {
         bubble.y = SCREEN - 20
         bubble.x = 20 + Math.random() * 200
       }
-      bubble.shape.left = Math.round(bubble.x + Math.sin(tick / 7 + bubble.wobblePhase) * 2)
-      bubble.shape.top = Math.round(bubble.y)
+      bubble.shape.coordinates = {
+        ...bubble.shape.coordinates,
+        left: Math.round(bubble.x + Math.sin(tick / 7 + bubble.wobblePhase) * 2),
+        top: Math.round(bubble.y),
+      }
     }
   }
 
