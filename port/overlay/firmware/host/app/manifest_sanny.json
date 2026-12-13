@@ -31,6 +31,7 @@
     "sanny/data-transfer-util": "../platforms/sanny/data-transfer-util",
     "sanny/photo-face-view": "../platforms/sanny/photo-face-view",
     "sanny/battery-view": "../platforms/sanny/battery-view",
+    "sanny/aquarium-view": "../platforms/sanny/aquarium-view",
     "battery-status": "../platforms/sanny/battery-status"
   },
   "platforms": {

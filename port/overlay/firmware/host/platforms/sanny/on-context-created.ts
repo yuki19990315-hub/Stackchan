@@ -13,6 +13,7 @@ import type { Content as PiuContent } from 'piu/MC'
 import { createDataTransfer } from 'sanny/data-transfer'
 import { readBatteryState } from 'battery-status'
 import { createBatteryIndicator } from 'sanny/battery-view'
+import { createAquarium } from 'sanny/aquarium-view'
 import { setFaceSwipeHandler, setFaceTouchHandler } from 'app-controller'
 
 declare const device: {
@@ -362,9 +363,8 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
   await upstreamOnContextCreated(robot, options)
   // Preserve the upstream behavior; remove actions for absent physical devices.
   for (const key of ['servoTest', 'cameraPreview', 'toggleLED']) robot.drawer.removeDrawerButton(key)
-  if (config.sannyAudioDisabled) {
-    for (const key of ['speakStackchan', 'playTone', 'recordPlayback']) robot.drawer.removeDrawerButton(key)
-  }
+  // Speak / 音を再生 / 録音と再生 removed by user request (2026-12-13).
+  for (const key of ['speakStackchan', 'playTone', 'recordPlayback']) robot.drawer.removeDrawerButton(key)
   // ---- sanny manner mode (マナーモード): silent mode ----
   // A drawer toggle (added below, next to the other mode toggles).
   // When ON, every audio output is suppressed but the visual side
@@ -899,12 +899,9 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       robot.ui.closeDrawer()
       void runOfflineChatLoop()
     }
-    robot.drawer.addDrawerButton({
-      key: 'sannyOfflineChat',
-      label: 'オフライン会話',
-      icon: 'microphone',
-      callback: toggleOfflineChatMode,
-    })
+    // オフライン会話 drawer button removed by user request
+    // (2026-12-13); the loop code stays but nothing starts it.
+    void toggleOfflineChatMode
     // Manner mode (マナーモード): a silent mode. ON suppresses every
     // audio output (TTS, phrases, melodies, replies, beeps) while the
     // visual side keeps working (balloons, face, listening). The
@@ -928,24 +925,10 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     // 写真顔 shows the uploaded photo full-screen as the face, and
     // 音楽 plays the uploaded WAV through playWavWithMouth, so
     // manner mode silences it like every other sound.
+    // データ転送 / 写真顔 / 音楽 drawer buttons removed by user
+    // request (2026-12-13); the module stays in the tree.
     const dataTransfer = createDataTransfer(robot, playWavWithMouth)
-    robot.drawer.addDrawerButton({
-      key: 'sannyDataTransfer',
-      label: 'データ転送',
-      callback: dataTransfer.toggleServer,
-    })
-    robot.drawer.addDrawerButton({
-      key: 'sannyPhotoFace',
-      label: '写真顔',
-      callback: dataTransfer.togglePhotoFace,
-    })
-    robot.drawer.addDrawerButton({
-      key: 'sannyMusic',
-      label: '音楽',
-      callback: () => {
-        void dataTransfer.playMusic()
-      },
-    })
+    void dataTransfer
     // Motion reactions (see the constants at the top): the upstream
     // behavior maps shake to HOT (sweat) and the fallen* postures to
     // ANGRY, which is not what the user wants, so those events are
@@ -1177,6 +1160,29 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     refreshBattery()
     Timer.repeat(refreshBattery, BATTERY_POLL_MS)
   }
+  // ---- sanny aquarium (水族館): full-screen fish tank ----
+  // Drawer toggle; the tank covers the face as an effect layer.
+  // Open the drawer again (triple tap / swipe) and tap 水族館 to
+  // return to the face.
+  {
+    const aquarium = createAquarium()
+    let aquariumOn = false
+    robot.drawer.addDrawerButton({
+      key: 'sannyAquarium',
+      label: '水族館',
+      callback: () => {
+        aquariumOn = !aquariumOn
+        robot.ui.closeDrawer()
+        if (aquariumOn) {
+          robot.ui.addEffect(aquarium.effect as PiuContent)
+          aquarium.start()
+        } else {
+          aquarium.stop()
+          robot.ui.removeEffect(aquarium.effect as PiuContent)
+        }
+      },
+    })
+  }
   if (config.sannyAudioProbe) {
     // Balloon preview only. The audio-probe (音声テスト) and
     // mic-check (マイク確認) drawer buttons were removed by user
@@ -1188,7 +1194,7 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
       robot.showBalloon('文字を確認\nしています')
       Timer.set(() => robot.hideBalloon(), 6000)
     }
-    robot.drawer.addDrawerButton({ key: 'sannyBalloonPreview', label: '吹き出し確認', callback: preview })
+    // 吹き出し確認 drawer button removed by user request (2026-12-13).
     if (config.sannyBalloonPreviewOnBoot) Timer.set(preview, 2500)
   }
 }
