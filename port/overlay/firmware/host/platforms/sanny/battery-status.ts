@@ -37,7 +37,7 @@ const DIVIDER_RATIO = 3
 const ADC_FULL_SCALE = 4095
 const SAMPLES_PER_READ = 8
 // Outside this range there is no (sane) battery on the header.
-const MIN_PLAUSIBLE_MV = 2800
+const MIN_PLAUSIBLE_MV = 2600
 const MAX_PLAUSIBLE_MV = 4400
 const TRACE_INTERVAL_MS = 30_000
 

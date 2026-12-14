@@ -48,8 +48,8 @@ for (let i = 0; i < 5; i++) {
   })
 }
 
-const BUBBLE_COUNT = 16
-const SNOW_COUNT = 22
+const BUBBLE_COUNT = 10
+const SNOW_COUNT = 10
 
 // x in fish-local space: fx 0 = tail tip, 1 = nose; mirrored by dir.
 function fx(width: number, dir: 1 | -1, f: number): number {
@@ -353,7 +353,7 @@ export function createAquarium() {
     const dorsalW = Math.round(spec.width * 0.34)
     const dorsalH = Math.round(height * 0.34)
     const dorsal = shapeAt(
-      Math.round(spec.width * 0.36), -Math.round(dorsalH * 0.55), dorsalW, dorsalH, palette.fin,
+      Math.round(spec.width * 0.36), 0, dorsalW, dorsalH, palette.fin,
       finOutline(dorsalW, dorsalH, dir),
     )
     addPart(dorsal, [finOutline(dorsalW, dorsalH, -1), finOutline(dorsalW, dorsalH, 1)])
@@ -460,6 +460,7 @@ export function createAquarium() {
 
   const step = () => {
     tick++
+    if (tick === 1) trace('[SannyAquarium] tick1\n')
     for (const fish of fishes) {
       fish.x += fish.spec.speed
       if (fish.x > SCREEN - fish.spec.width - 4 && fish.dir === 1) {
