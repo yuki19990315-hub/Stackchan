@@ -13,7 +13,6 @@ import type { Content as PiuContent } from 'piu/MC'
 import { createDataTransfer } from 'sanny/data-transfer'
 import { readBatteryState } from 'battery-status'
 import { createBatteryIndicator } from 'sanny/battery-view'
-import { createAquarium } from 'sanny/aquarium-view'
 import { setFaceSwipeHandler, setFaceTouchHandler } from 'app-controller'
 
 declare const device: {
@@ -1159,44 +1158,6 @@ export const onContextCreated: NonNullable<StackchanAppBehavior['onContextCreate
     }
     refreshBattery()
     Timer.repeat(refreshBattery, BATTERY_POLL_MS)
-  }
-  // ---- sanny aquarium (水族館): full-screen fish tank ----
-  // Drawer toggle; the tank covers the face as an effect layer.
-  // Open the drawer again (triple tap / swipe) and tap 水族館 to
-  // return to the face.
-  {
-    // Lazy: build the tank on first tap, not at boot. Traces are
-    // crash breadcrumbs (build46 reset silently on tap, 2026-12-14).
-    let aquarium: ReturnType<typeof createAquarium> | undefined
-    let aquariumOn = false
-    robot.drawer.addDrawerButton({
-      key: 'sannyAquarium',
-      label: '水族館',
-      callback: () => {
-        aquariumOn = !aquariumOn
-        trace(`[SannyAquarium] toggle ${aquariumOn ? 'on' : 'off'}\n`)
-        robot.ui.closeDrawer()
-        try {
-          if (aquariumOn) {
-            if (!aquarium) {
-              aquarium = createAquarium()
-              trace('[SannyAquarium] created\n')
-            }
-            robot.ui.addEffect(aquarium.effect as PiuContent)
-            trace('[SannyAquarium] added\n')
-            aquarium.start()
-            trace('[SannyAquarium] started\n')
-          } else if (aquarium) {
-            aquarium.stop()
-            robot.ui.removeEffect(aquarium.effect as PiuContent)
-            trace('[SannyAquarium] removed\n')
-          }
-        } catch (error) {
-          trace(`[SannyAquarium] error ${String(error)}\n`)
-          aquariumOn = false
-        }
-      },
-    })
   }
   if (config.sannyAudioProbe) {
     // Balloon preview only. The audio-probe (音声テスト) and
